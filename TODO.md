@@ -16,7 +16,7 @@
   - Back up the database now and then (audio is regenerable, the database is not). A first dump was made on 2026-10-22 over `railway ssh`, since the Postgres public address is off after Railway's security breach (steps in RAILWAY_DEPLOYMENT.md "Backups"). Repeat periodically. Railway's own backups: Railway staff answers say they need the Pro plan, the docs name no limit, check the Backups tab.
 - [ ] **[P2]** Merge PR #136 (the whole tag-sync + player + fetch-hardening branch). The user wants to poke at the new toolbar, bulk bar, player, and tag features on their phone first ("later", 2026-09-03). Merging is one `gh pr merge` away once they say go.
 - [ ] **[P1]** Registration security warning. Add a short notice on the register form: this is a vibe-coded project, your data (password, API keys, saved content) might not be fully safe, choose a unique password, use at your own risk, and you can run it yourself from the public repo. Must be live before promotion. (`HomePage.tsx` register branch.)
-- [ ] **[P2]** Home page finishing touches. The page is built (`HomePage.tsx`). Remaining: (1) replace the 5 red placeholder screenshots in `frontend/public/landing/` with real 600x1300 PNGs (library, read-along mid-highlight, player, podcast feed, summary tab), then drop the "red boxes" note in the carousel; (2) reword any copy, all current wording comes from the Claude Design mockup.
+- [ ] **[P2]** Home page finishing touches. The page is built (`HomePage.tsx`). Remaining: (1) replace the 5 red placeholder screenshots in `frontend/public/landing/` with real 600x1300 PNGs (library, read-along mid-highlight, player, podcast feed, summary tab), then drop the "red boxes" note in the carousel. `docs/screenshots/` already has 600x1300 library, read-along (also shows the player) and summary shots. The podcast feed shot is missing, because the mock's feed items read "Fake show notes"; (2) reword any copy, all current wording comes from the Claude Design mockup.
 - [ ] **[P2]** Reword the demo onboarding guide and demo banner/toast copy if my wording is not quite your voice (`backend/scripts/seed-demo-content.mjs`, then re-run `npm run seed:demo`).
 - Security review: DONE (2026-07-07, see Completed below). Every high/critical item from the deferred list is fixed. Post-deploy audio check: VERIFIED on production 2026-07-14 (article and text items play fine with the HMAC audio token).
 
@@ -194,6 +194,7 @@
 
 ## Completed Recently ✅
 
+- [x] **README screenshots** (2026-11-26): library, read-along, summary and Add tab in `docs/screenshots/` (600x1300), taken from the mock backend with the demo guide and public-domain essays as sample items
 - [x] **Speech audio at 64 kbps** (2026-11-23): narration, summary audio and saved podcast copies, all mono, a third smaller than 96. The user heard no difference on good headphones, 48 was clearly worse for a podcast. Starred items' existing narration converted too
 - [x] **Library loads send 50,000 characters of each text** (2026-11-23): 22.9 MB instead of 34.9, 94% of texts still whole, full length as content_chars. Search misses words further into the longest texts
 - [x] **Removed audio clears its file size** (2026-11-23): the leftover sizes (501 items) skewed measurements, and the size is the player's cache buster

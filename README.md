@@ -14,6 +14,14 @@ Deploy it yourself to try it out, or reach out to me for a link.
 
 **If you're using a public instance**: Your API keys (OpenAI, DeepInfra, Gemini) are encrypted in the database using AES-256-GCM, but the server operator could technically decrypt them since they hold the encryption key. Your password is bcrypt-hashed (one-way, not recoverable), but a unique password is still highly recommended. If this makes you uncomfortable, you can deploy your own instance, the source code is right here.
 
+## Screenshots
+
+| Library | Read-along | Summary | Add |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/library.png" width="200" alt="The library with articles, a text and tags"> | <img src="docs/screenshots/read-along.png" width="200" alt="The player highlights the paragraph being read aloud"> | <img src="docs/screenshots/summary.png" width="200" alt="A tweet-style summary in the player"> | <img src="docs/screenshots/add.png" width="200" alt="The Add tab for articles, texts, uploads and podcasts"> |
+
+Taken with the mock backend (see [Previewing the UI without a database](#previewing-the-ui-without-a-database)) and sample items: the onboarding guide of the demo account and public-domain essays.
+
 ## Core Concept
 
 - **Articles → Audio**: Add article URLs, they're extracted and converted to speech via TTS
