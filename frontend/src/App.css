@@ -687,10 +687,13 @@ button {
   vertical-align: -0.1em;
 }
 
+/* Card text (library and Feed tab descriptions, summary paragraphs) breaks a word wider than
+   the card, such as a long link in a YouTube description, which otherwise slid the page sideways */
 .description {
   font-size: 0.875rem;
   color: var(--t2);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .duration,
@@ -1148,6 +1151,7 @@ button {
   font-size: 0.8rem;
   color: var(--t3);
   margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
 }
 
 /* Progress line under the bulk bar for sequential bulk actions */
