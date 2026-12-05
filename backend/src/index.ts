@@ -1,3 +1,5 @@
+// First, so every outgoing connection gets the post-quantum key exchange order
+import './config/tls-groups.js';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';

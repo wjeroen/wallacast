@@ -80,7 +80,7 @@ The full security model (encryption, storage layout, byte-range serving) is docu
 
 ## Deployment (Railway)
 
-The app deploys as 3 separate Railway services from the same repo: a PostgreSQL database, the backend (root `backend/`, uses a Dockerfile for FFmpeg), and the frontend (root `frontend/`, built by Railway's Railpack and served by Caddy).
+The app deploys as 3 separate Railway services from the same repo: a PostgreSQL database, the backend (root `backend/`, uses a Dockerfile for FFmpeg), and the frontend (root `frontend/`, built by Railway's Railpack and served by Caddy). Both run Node.js 26.14.0, pinned in `backend/Dockerfile` and in `engines` of both `package.json` files, for the post-quantum key exchange of OpenSSL 3.5.
 
 For the step-by-step beginner walkthrough, see **RAILWAY_DEPLOYMENT.md**. The environment variables are:
 
@@ -105,6 +105,8 @@ VITE_API_URL=https://your-backend.up.railway.app/api
 **Audio storage (RAM cost fix):** Generated audio lives on the Railway volume at `/data/audio/{id}.mp3`, not in Postgres. On startup the backend auto-copies any remaining `audio_data` blobs to disk (non-destructive, logged as `🎵 [AudioMigration]`). Once you have confirmed playback works, set `CLEAR_AUDIO_BLOBS=true` to drop the in-DB blobs. The startup log also prints a `📦 [Storage]` size breakdown and a `🧠 [Postgres]` line showing `shared_buffers` and friends, so you can verify whether `POSTGRES_CONFIG` took effect (only the `feliperosenek/postgres-any-version` template reads that variable, Railway's default Postgres ignores it).
 
 ## Development
+
+Needs Node.js 26.14.0, the version the deploy uses.
 
 ```bash
 # Backend

@@ -194,6 +194,7 @@
 
 ## Completed Recently ✅
 
+- [x] **Node 26 and a post-quantum key exchange order** (2026-12-05): Node pinned to 26.14.0 (OpenSSL 3.5.9). Outgoing connections prefer the X25519MLKEM768 hybrid, then P-384, then X25519, so DeepInfra, which has no hybrid, now gets P-384 instead of X25519
 - [x] **README screenshots** (2026-11-26): library, read-along, summary and Add tab in `docs/screenshots/` (600x1300), taken from the mock backend with the demo guide and public-domain essays as sample items
 - [x] **Speech audio at 64 kbps** (2026-11-23): narration, summary audio and saved podcast copies, all mono, a third smaller than 96. The user heard no difference on good headphones, 48 was clearly worse for a podcast. Starred items' existing narration converted too
 - [x] **Library loads send 50,000 characters of each text** (2026-11-23): 22.9 MB instead of 34.9, 94% of texts still whole, full length as content_chars. Search misses words further into the longest texts
