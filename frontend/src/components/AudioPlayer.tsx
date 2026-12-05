@@ -198,7 +198,8 @@ export function AudioPlayer({
   // ---- YouTube videos ----
   // A video plays in YouTube's embedded player (YouTubeVideo), which only exists while the
   // fullscreen view shows it. Minimizing destroys it, and expanding builds a new one that
-  // starts at videoTimeRef, so the position lives here and not in the player.
+  // starts at videoTimeRef, so the position lives here and not in the player. The next video
+  // is cued into the same player.
   const videoId = isVideoItem ? youtubeVideoId(content?.url) : null;
   const ytPlayerRef = useRef<YouTubePlayer | null>(null);
   const videoTimeRef = useRef(0);
@@ -598,7 +599,10 @@ export function AudioPlayer({
     // A newly opened video: its own position, whichever audio plays first. (Its YouTube
     // player is built by YouTubeVideo, which reports itself through handleVideoReady and
     // handleVideoGone, so ytPlayerRef is never reset here.)
-    if (isVideoItem && content.id !== lastVideoItemRef.current) {
+    // A video cued into the player that is already there (YouTubeVideo) may only start once
+    // YouTube reports it cued: a play() sent at once was lost in the cue (tested 2026-12-05)
+    const openedVideo = isVideoItem && content.id !== lastVideoItemRef.current;
+    if (openedVideo) {
       lastVideoItemRef.current = content.id;
       videoPlayPendingRef.current = false;
       stopVideoClock();
@@ -653,7 +657,7 @@ export function AudioPlayer({
         }
         if (shouldAutoPlay) autoPlayStartingRef.current = true;
         const player = ytPlayerRef.current;
-        if (player) {
+        if (player && !openedVideo) {
           try {
             player.playVideo();
             // A video that already plays (YouTube's own play button was tapped during the
@@ -661,6 +665,7 @@ export function AudioPlayer({
             if (player.getPlayerState() === VIDEO_STATE.PLAYING) showVideoPlaying();
           } catch { /* player gone */ }
         } else {
+          // Starts in handleVideoReady (a new player) or on the CUED report (the next video)
           videoPlayPendingRef.current = true;
         }
       } else if (shouldAutoPlay) {
@@ -1604,7 +1609,12 @@ export function AudioPlayer({
       handleSelectAudioVariant('original', true);
       return;
     }
-    if (state === VIDEO_STATE.PLAYING) {
+    if (state === VIDEO_STATE.CUED && videoPlayPendingRef.current) {
+      videoPlayPendingRef.current = false;
+      try { ytPlayerRef.current?.playVideo(); } catch { /* player gone */ }
+    } else if (state === VIDEO_STATE.PLAYING) {
+      // A video cued into the player may start at YouTube's own speed, so the chosen one again
+      if (!heldSpeedRef.current && ytPlayerRef.current) applyVideoSpeed(ytPlayerRef.current, getStoredSpeed());
       showVideoPlaying();
       logChainPlaying('video');
     } else if (state === VIDEO_STATE.PAUSED) {
@@ -1663,7 +1673,7 @@ export function AudioPlayer({
     savePlaybackPosition(videoTimeRef.current);
   };
 
-  // YouTubeVideo destroyed its player (minimized, hidden, or another item opened)
+  // YouTubeVideo destroyed its player (minimized, hidden, or an item without a video opened)
   const handleVideoGone = (player: YouTubePlayer) => {
     if (ytPlayerRef.current === player) ytPlayerRef.current = null;
   };
@@ -1856,7 +1866,6 @@ export function AudioPlayer({
           onVideoFullscreen={videoId && !videoHidden && playsVideo ? handleVideoFullscreen : undefined}
           video={videoId && !videoHidden ? (
             <YouTubeVideo
-              key={videoId}
               videoId={videoId}
               // On the first render of a newly opened video, the setup effect has not yet
               // moved videoTimeRef to this item, so its saved position counts instead

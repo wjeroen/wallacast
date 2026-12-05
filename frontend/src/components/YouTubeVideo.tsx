@@ -6,6 +6,9 @@ import { useEffect, useRef } from 'react';
 // box sits. YouTube's rules for embeds shape it: the player stays at least 200x200 px,
 // nothing is drawn over it, and it only plays while it is on screen (minimizing the
 // player pauses it, see AudioPlayer).
+// One player serves every video in a row: another video is cued into it. A new player for
+// each video left Chrome without a player for up to a second, and Player Link copied that
+// as a pause to the players linked with Wallacast (Spotify, 2026-11-27).
 
 // The part of YouTube's player object the app calls
 export interface YouTubePlayer {
@@ -67,7 +70,7 @@ function loadYouTubeApi(): Promise<YouTubeApi> {
 
 interface YouTubeVideoProps {
   videoId: string;
-  // Where the video starts. Read once, when the player is built.
+  // Where the video starts. Read when the player is built and when another video is cued.
   startSeconds: number;
   onReady: (player: YouTubePlayer) => void;
   onStateChange: (state: number) => void;
@@ -87,12 +90,24 @@ export function YouTubeVideo({ videoId, startSeconds, onReady, onStateChange, on
     hostRef.current = el;
     if (boxRef) boxRef.current = el;
   };
-  // The latest callbacks, so the player is built once per video and not on every render
+  // The latest callbacks and start, so the player is built once and not on every render
   const callbacks = useRef({ onReady, onStateChange, onRateChange, onError, onGone });
+  const startRef = useRef(startSeconds);
   useEffect(() => {
     callbacks.current = { onReady, onStateChange, onRateChange, onError, onGone };
+    startRef.current = startSeconds;
   });
-  const startRef = useRef(startSeconds);
+  // The video to show, and the player once it is ready with the video it holds
+  const wantedIdRef = useRef(videoId);
+  const readyPlayerRef = useRef<YouTubePlayer | null>(null);
+  const loadedIdRef = useRef<string | null>(null);
+  const cueWanted = (player: YouTubePlayer) => {
+    if (loadedIdRef.current === wantedIdRef.current) return;
+    loadedIdRef.current = wantedIdRef.current;
+    try {
+      player.cueVideoById({ videoId: wantedIdRef.current, startSeconds: Math.floor(startRef.current) || undefined });
+    } catch { /* player gone */ }
+  };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -106,10 +121,11 @@ export function YouTubeVideo({ videoId, startSeconds, onReady, onStateChange, on
     loadYouTubeApi()
       .then((YT) => {
         if (cancelled) return;
+        const builtId = wantedIdRef.current;
         player = new YT.Player(target, {
           // Privacy-enhanced mode: YouTube sets no cookies until the video plays
           host: 'https://www.youtube-nocookie.com',
-          videoId,
+          videoId: builtId,
           width: '100%',
           height: '100%',
           playerVars: {
@@ -125,7 +141,13 @@ export function YouTubeVideo({ videoId, startSeconds, onReady, onStateChange, on
             origin: window.location.origin,
           },
           events: {
-            onReady: (e: YouTubeEvent) => callbacks.current.onReady(e.target),
+            onReady: (e: YouTubeEvent) => {
+              readyPlayerRef.current = e.target;
+              loadedIdRef.current = builtId;
+              // Another video was opened while the player was being built
+              cueWanted(e.target);
+              callbacks.current.onReady(e.target);
+            },
             onStateChange: (e: YouTubeEvent<number>) => callbacks.current.onStateChange(e.data),
             onPlaybackRateChange: (e: YouTubeEvent<number>) => callbacks.current.onRateChange(e.data),
             onError: (e: YouTubeEvent<number>) => callbacks.current.onError(e.data),
@@ -138,10 +160,21 @@ export function YouTubeVideo({ videoId, startSeconds, onReady, onStateChange, on
       });
     return () => {
       cancelled = true;
+      readyPlayerRef.current = null;
+      loadedIdRef.current = null;
       if (player) callbacks.current.onGone(player);
       try { player?.destroy(); } catch { /* already gone */ }
       host.replaceChildren();
     };
+    // Built once: another video goes into the same player (below)
+  }, []);
+
+  // Another video: cued into the player, which AudioPlayer then starts or leaves paused. This
+  // effect runs before AudioPlayer's own (a child's effects run first), so its play() already
+  // finds the new video.
+  useEffect(() => {
+    wantedIdRef.current = videoId;
+    if (readyPlayerRef.current) cueWanted(readyPlayerRef.current);
   }, [videoId]);
 
   return <div className="fullscreen-video" ref={setHost} />;

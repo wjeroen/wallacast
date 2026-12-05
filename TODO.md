@@ -196,6 +196,7 @@
 
 ## Completed Recently ✅
 
+- [x] **The next YouTube video no longer pauses Spotify** (2026-12-05): one YouTube player for videos in a row, so Chrome keeps its player at a switch and Player Link sees no pause
 - [x] **A failed audio load is tried again** (2026-12-05): Play, a media-controls play, the screen coming back on, the network returning, and timers while the screen is off load it again, so the player no longer stays stuck after a load failed
 - [x] **Node 26 and a post-quantum key exchange order** (2026-12-05): Node pinned to 26.14.0 (OpenSSL 3.5.9). Outgoing connections prefer the X25519MLKEM768 hybrid, then P-384, then X25519, so DeepInfra, which has no hybrid, now gets P-384 instead of X25519
 - [x] **README screenshots** (2026-11-26): library, read-along, summary and Add tab in `docs/screenshots/` (600x1300), taken from the mock backend with the demo guide and public-domain essays as sample items
