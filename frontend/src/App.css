@@ -2578,12 +2578,6 @@ button {
   transition: background 0.2s;
 }
 
-.home-shots-note {
-  font-size: 0.72rem;
-  color: var(--t4);
-  text-align: center;
-}
-
 .home-features {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
