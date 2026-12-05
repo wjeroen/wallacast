@@ -37,7 +37,7 @@ This is the technical reference and codebase map for Wallacast (backend structur
 | Feed/Podcasts UI | `frontend/src/components/FeedTab.tsx` (screens + buttons), `frontend/src/store/feedStore.ts` (all Feed tab state and loaders) |
 | Library UI | `frontend/src/components/LibraryTab.tsx` |
 | Library filters/search/bulk actions | `frontend/src/components/LibraryTab.tsx`, `frontend/src/store/contentStore.ts` (filter model + matcher), `backend/src/routes/content.ts` (`POST /bulk`) |
-| Login/registration | `frontend/src/components/LoginPage.tsx`, `frontend/src/store/authStore.ts` |
+| Logged-out home page, login, registration, demo button | `frontend/src/components/HomePage.tsx`, `frontend/src/store/authStore.ts` |
 | Settings UI | `frontend/src/components/SettingsPage.tsx` |
 | All CSS styles | `frontend/src/App.css` |
 | Database schema | `backend/src/database/schema.sql` |
@@ -430,10 +430,8 @@ This is the technical reference and codebase map for Wallacast (backend structur
 
 #### Components
 
-- **`components/LoginPage.tsx`**: User authentication UI
-  - Login/registration form with toggle between modes
-  - Displays auth errors from authStore
-  - Uses lucide-react icons for visual polish
+- **`components/HomePage.tsx`**: What a logged-out visitor sees, top to bottom: the hero with "Try the demo" (`demoLogin()`), "How it works", a screenshot carousel, "What you get", the costs, and a footer with the GitHub link. Login, registration (with the invite code when `/auth/config` asks for one), "forgot password" and the `?reset=` link's new-password form live in a dropdown at the top right, where the user menu sits once logged in. Auth errors come from `authStore`. The theme belongs to `App.tsx`, so this page's toggle and the user menu's never disagree.
+  - **Carousel**: `SHOTS` lists the five PNGs in `public/landing/`, each 600x920 (the frame's 300:460 shape at twice its size). Library, read-along and summary are the top of the README shots in `docs/screenshots/`, the mini player shot comes from the mock backend, and the Feed shot from the public demo. The header in each says "Hi, user".
 - **`components/LibraryTab.tsx`**: Main library view. Uses Zustand store for state. Polls for generation progress updates; cards display karma (upvote count) and comment count with icons. "Generate All Audio" button is in the user dropdown menu (top-right). A "Continue listening" strip under the filters shows in-progress audio items and videos from the current filtered view (1%-99% progress, sorted by `last_played_at`, max 12, hidden in bulk-select mode; clicking behaves exactly like clicking the list row so queue semantics are unchanged; toggle via setting `show_continue_listening`). Cards without an image show no placeholder (the title takes the width; the muted type icon right of the title already identifies the type). The 3px bottom progress bar carries the type color instead, using the type-pill trio: article #3b82f6, text #10b981, podcast #a855f7.
   - **Toolbar responsiveness**: `.filter-buttons` and `.filter-chips-scroll` are `flex-wrap: nowrap` at EVERY width, and the chip strip carries `overflow-x: auto`. With wrapping on, the type chips dropped to a second row in a narrow band of window widths and jumped back up above it. The labels (`.filter-label`) appear only above **950px**: the row measures 874px wide with labels and small counts, so 950 leaves room for a four-digit count on the active chip. `.type-label` on the card type pills keeps its own 740px cut-off.
   - **Toolbar row**: Search icon, the bulk-select toggle (ListChecks "Select" flipping to X "Cancel" while active, a regular toolbar icon button whose label collapses under 740px), the date-added sort toggle (arrow down "Newest" / arrow up "Oldest", drives `contentStore.sortDir`), the facet funnel, the **Tags** button (Tag icon + selected count, opens a multi-select checklist of every tag in the library with usage counts, a find box once there are more than 6 tags, and a "Clear tag filter" row; the menu stays open so several tags can be combined), then the type chips.
