@@ -161,6 +161,10 @@ export function AudioPlayer({
   // The autoplay called play() (or the video's playVideo), so the next 'play' is its own.
   // Only feeds the [Playback] log (playback-log.ts).
   const autoPlayStartingRef = useRef(false);
+  // A source that failed to load (the 'error' listener): whether it was playing or about to,
+  // where to resume, and the retries so far (retryFailedLoad)
+  const failedLoadRef = useRef<{ id?: number; src: string; wantPlay: boolean; resumeAt: number; tries: number } | null>(null);
+  const retryTimerRef = useRef<number | undefined>(undefined);
   // Tracks the last audio URL we actually set on the <audio> element. Content
   // objects get replaced (new reference, same item) every time the parent
   // refreshes metadata, expands comments, regenerates audio, etc. Without this
@@ -392,9 +396,13 @@ export function AudioPlayer({
             logPlayback('media-play', { id: contentRef.current?.id, was, sincePause: since, result: 'blocked' });
             return;
           }
+          autoPlayStartingRef.current = false;
+          if (retryFailedLoad('media-play', true)) {
+            logPlayback('media-play', { id: contentRef.current?.id, was, sincePause: since, result: 'reloading' });
+            return;
+          }
           userPausedRef.current = false;
           autoPlayWaitingRef.current = false;
-          autoPlayStartingRef.current = false;
           appPlayRef.current = true;
           audio.play()
             .then(() => logPlayback('media-play', { id: contentRef.current?.id, was, sincePause: since, result: 'played' }))
@@ -749,6 +757,8 @@ export function AudioPlayer({
       return;
     }
     lastAudioSrcRef.current = audioSrc;
+    failedLoadRef.current = null;
+    window.clearTimeout(retryTimerRef.current);
     autoPlayWaitingRef.current = shouldAutoPlay && !!audioSrc;
     // Route position saves to the loaded variant's column from here on, and reset
     // the save debounce so the new variant's first save is never suppressed.
@@ -988,10 +998,31 @@ export function AudioPlayer({
     // We listen for 'error' because when a podcast stream fails (e.g. range request
     // rejected by CDN), the browser fires 'error', NOT 'pause'. Without this handler
     // the icon gets stuck showing "pause" even though nothing is playing.
+    // The element never loads a failed source again by itself, so the failure is kept for
+    // retryFailedLoad. Only the first failure of a source goes to the backend.
     const handleError = () => {
+      const c = contentRef.current;
+      const src = audio.getAttribute('src') ? audio.src : '';
+      const again = !!src && failedLoadRef.current?.src === src;
+      if (src && !again) {
+        failedLoadRef.current = {
+          id: c?.id,
+          src,
+          wantPlay: autoPlayWaitingRef.current || isPlayingRef.current || !audio.paused,
+          resumeAt: pendingResumeSeekRef.current || (audio.currentTime > 0 ? audio.currentTime : 0),
+          tries: 0,
+        };
+      }
       setIsPlaying(false);
       userPausedRef.current = true; // treat as paused so nothing auto-resumes
-      const c = contentRef.current;
+      if (src) {
+        logPlayback('load-failed', {
+          id: c?.id, code: audio.error?.code, net: audio.networkState,
+          tries: failedLoadRef.current?.tries ?? 0, play: failedLoadRef.current?.wantPlay,
+        });
+        scheduleLoadRetry();
+      }
+      if (again) return;
       // Fire-and-forget: log to backend so the error appears in Railway logs
       contentAPI.logAudioError({
         contentId: c?.id,
@@ -1018,6 +1049,16 @@ export function AudioPlayer({
       });
     };
 
+    // A failed load is tried again at once when the screen comes back on or the network returns
+    const retryWhenVisible = () => {
+      if (document.visibilityState === 'visible' && failedLoadRef.current) retryFailedLoad('visible');
+    };
+    const retryWhenOnline = () => {
+      if (failedLoadRef.current) retryFailedLoad('online');
+    };
+    document.addEventListener('visibilitychange', retryWhenVisible);
+    window.addEventListener('online', retryWhenOnline);
+
     audio.addEventListener('timeupdate', handleTimeUpdate);
     audio.addEventListener('seeking', resetListeningTick);
     audio.addEventListener('emptied', resetListeningTick);
@@ -1038,6 +1079,9 @@ export function AudioPlayer({
     audio.addEventListener('seeked', remoteStateChanged);
 
     return () => {
+      document.removeEventListener('visibilitychange', retryWhenVisible);
+      window.removeEventListener('online', retryWhenOnline);
+      window.clearTimeout(retryTimerRef.current);
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('seeking', resetListeningTick);
       audio.removeEventListener('emptied', resetListeningTick);
@@ -1162,6 +1206,43 @@ export function AudioPlayer({
     };
   }, [content?.id]);
 
+  // Loads a source that failed (see the 'error' listener) again and plays it when it was
+  // playing or about to, or when `play` says so. Android can cut Chrome's network with the
+  // screen off right after an item switch (2026-12-05), and a failed <audio> element stays
+  // dead: before this, Play did nothing until a reload. Tried by a press of Play, on screen-on
+  // and network-back, and while hidden after LOAD_RETRY_DELAYS_MS. False when nothing failed.
+  const LOAD_RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 120_000];
+  const retryFailedLoad = (why: string, play?: boolean): boolean => {
+    const audio = audioRef.current;
+    const failed = failedLoadRef.current;
+    window.clearTimeout(retryTimerRef.current);
+    if (!audio || !failed) return false;
+    // Another source since, or the element recovered by itself
+    if (audio.src !== failed.src || !audio.error) {
+      failedLoadRef.current = null;
+      return false;
+    }
+    failed.tries++;
+    const wantPlay = play ?? failed.wantPlay;
+    logPlayback('load-retry', { id: failed.id, why, tries: failed.tries, play: wantPlay });
+    pendingResumeSeekRef.current = failed.resumeAt;
+    resumeAttemptsRef.current = 0;
+    autoPlayWaitingRef.current = false;
+    audio.load();
+    if (wantPlay) {
+      userPausedRef.current = false;
+      appPlayRef.current = true;
+      audio.play().catch(() => { appPlayRef.current = false; });
+    }
+    return true;
+  };
+  const scheduleLoadRetry = () => {
+    window.clearTimeout(retryTimerRef.current);
+    const failed = failedLoadRef.current;
+    if (!failed || failed.tries >= LOAD_RETRY_DELAYS_MS.length) return;
+    retryTimerRef.current = window.setTimeout(() => retryFailedLoad('timer'), LOAD_RETRY_DELAYS_MS[failed.tries]);
+  };
+
   const togglePlay = () => {
     // A press of Play or Pause is the user's, even when an autoplay never started
     autoPlayStartingRef.current = false;
@@ -1199,6 +1280,8 @@ export function AudioPlayer({
       audioRef.current.pause();
       // State update handled by the 'pause' DOM event listener
     } else {
+      // A source that failed to load is loaded again first, or play() would only be refused
+      if (retryFailedLoad('play', true)) return;
       userPausedRef.current = false; // explicit user play, allow plays again
       appPlayRef.current = true;     // mark as app-initiated so handlePlay skips debounce
       const playPromise = audioRef.current.play();

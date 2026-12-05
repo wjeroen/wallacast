@@ -91,6 +91,7 @@
 - [ ] **[P3]** Check whether the APP READER still scrolls sideways on widget-heavy pages like `alignment.anthropic.com/2026/reward-seeker/` after a refetch. The stored HTML had 278 inline `white-space:nowrap` styles plus fixed widths. The Copy content half of this problem is FIXED (2026-09-03, see Completed). On 2026-10-06 the user approved stripping page-layout styles from every future fetch, so `stripLayoutStyles()` now removes `nowrap`, widths over 320px and fixed heights (on a fresh fetch of that page none of those remain). Not yet checked in the reader.
 
 ### Bug Fixes
+- [ ] Autoplay with the screen off: Android cut Chrome's network about 5 s after an item switch (2026-12-05 13:40, Player Link on the same phone kept its network), so the next item's audio failed to load. Chrome's battery set to Unrestricted the same day, check the next screen-off listen in the [Playback] log (load-failed lines). Root fix: the Android app (background play with a locked phone)
 - [ ] **[P2]** After the first screen-off of the 2026-11-08 17:12 PST test, the app sent nothing to the server for 21 minutes, not even a save when the user pressed Pause (the 17:47 test had no such gap). Next step: after the next gap, read the `[Playback]` lines for that time (`late=true` lines, and `playing` against `yt`)
 - [ ] **[P2]** After the screen was off, the app opened as an empty page (only the background) until it was refreshed, several times (reported 2026-11-08). An error while drawing would do this, so the app now has an error boundary (2026-11-08, see Completed). Next step: after the next empty page, look for a `page-error` line (the error) or `page-start` lines (reloads) in the `[Playback]` log
 - [ ] **[P4]** Check the library's type chips just above 950 px of width: the labels appear from 950 px, a number measured on 2026-08-28 with four chips, before the Videos chip, so with five the row may need to scroll there (found 2026-10-26, not measured)
@@ -194,6 +195,7 @@
 
 ## Completed Recently ✅
 
+- [x] **A failed audio load is tried again** (2026-12-05): Play, a media-controls play, the screen coming back on, the network returning, and timers while the screen is off load it again, so the player no longer stays stuck after a load failed
 - [x] **Node 26 and a post-quantum key exchange order** (2026-12-05): Node pinned to 26.14.0 (OpenSSL 3.5.9). Outgoing connections prefer the X25519MLKEM768 hybrid, then P-384, then X25519, so DeepInfra, which has no hybrid, now gets P-384 instead of X25519
 - [x] **README screenshots** (2026-11-26): library, read-along, summary and Add tab in `docs/screenshots/` (600x1300), taken from the mock backend with the demo guide and public-domain essays as sample items
 - [x] **Speech audio at 64 kbps** (2026-11-23): narration, summary audio and saved podcast copies, all mono, a third smaller than 96. The user heard no difference on good headphones, 48 was clearly worse for a podcast. Starred items' existing narration converted too

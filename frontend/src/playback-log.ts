@@ -15,6 +15,8 @@ import { contentAPI } from './api';
 //   video-waits   a video reached by autoplay waits for Play (the player is minimized)
 //   library-open  the user opened an item from the library while a chain was still open
 //   stalled       the audio stopped for lack of data within a minute of its end
+//   load-failed   the audio failed to load (`code`, `net` from the element), `play` = it was to play
+//   load-retry    a failed load is tried again, `why` = play, media-play, visible, online or timer
 //   page-hidden, page-visible  the screen went off or on while a chain was open or the
 //                 player had an item, with the player's state (see setPlayerProbe)
 //   page-resumed  Chrome let a frozen page run again, `frozen` = for how many seconds
