@@ -6,14 +6,16 @@ import {
 import { useAuthStore } from '../store/authStore';
 import { authAPI } from '../api';
 
-// Landing-page screenshot carousel. The SVGs in public/landing are red placeholders,
-// swap each for a real 600x1300 screenshot PNG and update the src here.
+// Landing-page screenshot carousel. Each PNG in public/landing is 600x920, the frame's
+// 300:460 shape at twice its size: library, read-along and summary are the top of the
+// README shots in docs/screenshots, player and feed were taken at 400x613 (mock backend,
+// and the public demo's Feed tab). Their header says "Hi, user", set in the page before each shot.
 const SHOTS = [
-  { src: '/landing/shot-library.svg', caption: 'Your library' },
-  { src: '/landing/shot-readalong.svg', caption: 'Read along highlighting' },
-  { src: '/landing/shot-player.svg', caption: 'The player' },
-  { src: '/landing/shot-feed.svg', caption: 'Podcast feeds' },
-  { src: '/landing/shot-summary.svg', caption: 'AI summaries' },
+  { src: '/landing/shot-library.png', caption: 'Your library' },
+  { src: '/landing/shot-readalong.png', caption: 'Read along highlighting' },
+  { src: '/landing/shot-player.png', caption: 'The player' },
+  { src: '/landing/shot-feed.png', caption: 'Podcast feeds' },
+  { src: '/landing/shot-summary.png', caption: 'AI summaries' },
 ];
 
 // The theme belongs to App (it stays mounted while this page shows), so the toggle
@@ -448,7 +450,6 @@ export function HomePage({ isLight, onToggleTheme }: { isLight: boolean; onToggl
               </button>
             ))}
           </div>
-          <p className="home-shots-note">Red boxes stand in for real screenshots, cropped from the top.</p>
         </section>
 
         <section className="home-section home-narrow">

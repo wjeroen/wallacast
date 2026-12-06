@@ -1,5 +1,7 @@
-# 1. Use standard Node image
-FROM node:22-slim
+# 1. Node, pinned to the exact release: a floating tag can rebuild on another OpenSSL.
+#    Node 26 ships OpenSSL 3.5, with the post-quantum key exchange (src/config/tls-groups.ts).
+#    Keep in step with "engines" in backend/package.json and frontend/package.json.
+FROM node:26.14.0-slim
 
 # 2. SPEED BOOST: Copy pre-built FFmpeg binaries
 # This replaces the slow "apt-get install ffmpeg" step.
