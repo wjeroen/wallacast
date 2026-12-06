@@ -44,7 +44,6 @@
 - [ ] **[P2]** Watch app (installed 2026-11-18, fills the screen): try every button with Wallacast playing, archive while playing (it must go on playing), star (the token needs "Star and unstar"), the Update button (release 1177 against the installed 1175), and after a long pause with the screen off, play through Player Link's watch bridge
 - [ ] **[P2]** Player Link (installed 2026-11-18, finds Wallacast by its site): watch whether the link holds over a day of use, with the shorter waits, the second try of a dropped command, the tile, and the start of the other player when it is turned on. Its screen lists the last 8 actions
 - [ ] **[P2]** Try play on the watch while Wallacast is in the background (YouTube in front), and after Chrome dropped Wallacast's player: Player Link should press play, or bring Wallacast to the front when Android refuses it the turn to play sound. Unknown: whether Player Link's press alone gets Chrome that turn, and whether it works with the phone locked (2026-11-18)
-- [ ] **[P2]** Try the heard check on the phone: play an item (and a YouTube video) to its end, the Audio chip should get a check, and a jump to the end should not (2026-11-20)
 - [ ] **[P2]** Install the new Player Link (wireless debugging on, then ask Claude) and try the watch's play with Wallacast closed (2026-11-20)
 - [ ] **[P2]** Try the watch's play when Wallacast's player is empty (it should load the last item into the mini player and play), and Player Link bringing back the open page through Chrome's player (2026-11-20)
 - [ ] **[P2]** Release the new watch app from Termux (the PC has no signing key) and pick a layout on the watch (`--ei layout 1`, `2` or `3`): scrolling title, author line, a clock that moves on by itself, one-tap archive in blue, a yellow star, and the Update button's new steps. Tested on the Wear OS 6 emulator only (2026-11-21)
@@ -196,6 +195,7 @@
 
 ## Completed Recently ✅
 
+- [x] **Heard check works on the phone** (2026-12-06): the Railway log of 2026-11-22 shows "[Heard] item 3409 audio heard: 479 s listened of 479 s", and the database holds 15 heard articles and 13 heard videos, the newest today. A jump to the end not counting was not checked separately
 - [x] **Real screenshots on the home page** (2026-12-05): the five red placeholders are 600x920 PNGs. Library, read-along and summary are the top of the README shots, the mini player shot comes from the mock backend, and the Feed shot shows the public demo's three subscriptions
 - [x] **Long words in card text break** (2026-12-05, user's screenshot of 2026-11-23): a long link in a YouTube description made its card wider than the screen and slid the page sideways
 - [x] **The next YouTube video no longer pauses Spotify** (2026-12-05): one YouTube player for videos in a row, so Chrome keeps its player at a switch and Player Link sees no pause
