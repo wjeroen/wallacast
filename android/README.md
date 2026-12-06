@@ -20,6 +20,8 @@ curl -L -o ~/.android-build/platform-35.zip https://dl.google.com/android/reposi
 unzip -p ~/.android-build/platform-35.zip '*/android.jar' > ~/.android-build/android-35.jar
 ```
 
+On Windows, Git Bash with Android Studio (its Android SDK holds the build-tools and the API 35 platform), Python and a JDK 17 or later: `build.sh` finds the SDK's newest build-tools and `android.jar` itself, and runs the SDK's `.bat` tools.
+
 Then, from the repository folder:
 
 ```bash

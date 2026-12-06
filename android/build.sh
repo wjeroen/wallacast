@@ -22,6 +22,21 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ANDROID_JAR="${ANDROID_JAR:-$HOME/.android-build/android-35.jar}"
 KEYSTORE="${WALLACAST_KEYSTORE:-$HOME/.android-keys/wallacast.jks}"
 KEYPASS="${WALLACAST_KEYSTORE_PASS:-$HOME/.android-keys/wallacast.pass}"
+
+# Git Bash on Windows: the tools come from the Android SDK (Android Studio installs it), where
+# d8 and apksigner are .bat files, and python3 may be the Microsoft Store stub. Nothing here
+# changes a build in Termux, where every tool is found by its plain name.
+if [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
+  SDK="$(cygpath -u "${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}")"
+  if ! command -v aapt2 >/dev/null 2>&1; then
+    BUILD_TOOLS="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1)"
+    [ -n "$BUILD_TOOLS" ] && PATH="$BUILD_TOOLS:$PATH"
+  fi
+  [ -f "$ANDROID_JAR" ] || ANDROID_JAR="$SDK/platforms/android-35/android.jar"
+  command -v d8 >/dev/null 2>&1 || d8() { d8.bat "$@"; }
+  command -v apksigner >/dev/null 2>&1 || apksigner() { apksigner.bat "$@"; }
+  python3 -c '' 2>/dev/null || python3() { python "$@"; }
+fi
 VERSION_NAME="1.0"
 # Every commit raises the version, so an update always installs over the old app. A test build
 # can set VERSION_CODE lower, for example to try the Update button on an emulator.
