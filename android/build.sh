@@ -33,6 +33,10 @@ if [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
     [ -n "$BUILD_TOOLS" ] && PATH="$BUILD_TOOLS:$PATH"
   fi
   [ -f "$ANDROID_JAR" ] || ANDROID_JAR="$SDK/platforms/android-35/android.jar"
+  # Windows form for the key paths: apksigner gets the password file as "file:<path>", which
+  # Git Bash does not translate, so /c/Users/... reached Java as C:\c\Users\...
+  KEYSTORE="$(cygpath -m "$KEYSTORE")"
+  KEYPASS="$(cygpath -m "$KEYPASS")"
   command -v d8 >/dev/null 2>&1 || d8() { d8.bat "$@"; }
   command -v apksigner >/dev/null 2>&1 || apksigner() { apksigner.bat "$@"; }
   python3 -c '' 2>/dev/null || python3() { python "$@"; }
