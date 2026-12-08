@@ -5,6 +5,9 @@
   "description": "Backend API for Wallacast - Wallabag-compatible read-it-later with TTS",
   "license": "MIT",
   "main": "dist/index.js",
+  "engines": {
+    "node": "26.14.0"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "mock": "node mock-server.mjs",
