@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import archiver from 'archiver';
 import { query } from '../database/db.js';
 import { fetchArticleContent, normalizeEAForumUrl, flattenEmailTables, normalizeTweetEmbeds, normalizeSidenotes, ArticleUnavailableError } from '../services/article-fetcher.js';
+import { isXPostUrl } from '../services/x-post.js';
 import { isProgressId, setFetchProgress, getFetchProgress, clearFetchProgress } from '../services/fetch-progress.js';
 // CHANGED: Removed unused 'extractArticleContent' from import
 import { generateAudioForContent } from '../services/openai-tts.js';
@@ -2141,9 +2142,17 @@ router.post('/:id/refetch', async (req, res) => {
           ? JSON.stringify(articleData.comments)
           : null;
 
+        // A refetch keeps the title, which the user may have changed. Only an X post still under
+        // X's own "Name (@handle) on X" takes the title the fetch gives now: its first words.
+        const oldTitle = String(before.rows[0]?.title || '');
+        const newTitle = isXPostUrl(url) && /\(@[A-Za-z0-9_]+\) on X$/.test(oldTitle) && articleData.title && articleData.title !== oldTitle
+          ? articleData.title
+          : null;
+
         // FIX 5: Update preview_picture during manual refetch
         await query(
           `UPDATE content_items SET
+            title = COALESCE($13, title),
             html_content = $1,
             content = $2,
             author = COALESCE($3, author),
@@ -2175,10 +2184,12 @@ router.post('/:id/refetch', async (req, res) => {
             articleData.lead_image_url || null,
             articleData.comment_source || null,
             articleData.comment_count_total || 0,
-            id
+            id,
+            newTitle,
           ]
         );
 
+        if (newTitle) console.log(`Refetch: X post ${id} is now titled "${newTitle}"`);
         console.log(`Refetch completed for article ${id}`);
       } catch (error) {
         console.error(`Refetch error for article ${id}:`, error);

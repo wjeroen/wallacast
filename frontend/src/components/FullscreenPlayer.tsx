@@ -63,7 +63,7 @@ import { contentAPI, userSettingsAPI } from '../api';
 import { htmlToMarkdown, markdownToHtml, contentToMarkdown } from '../markdown';
 import { safeHtml, safeArticleHtml } from '../sanitize';
 import { linkDescriptionTimestamps, youtubeLinkSeconds } from '../timestamps';
-import { cleanHtml, compactCount, displayUrl, formatTime, getDomainFromUrl, hasAudioBadge, hasPlayableMedia } from '../format';
+import { cleanHtml, compactCount, displayUrl, formatTime, getDomainFromUrl, hasAudioBadge, hasPlayableMedia, isXPostHtml } from '../format';
 import { useContentStore } from '../store/contentStore';
 import { useQueueStore } from '../store/queueStore';
 import { TagEditor } from './TagEditor';
@@ -1704,7 +1704,8 @@ export function FullscreenPlayer({
     }
     return (
       <div className="content-header content-title-block">
-        <h2>{content.title}</h2>
+        {/* An X post's title is only its first words, the post itself starts with them */}
+        {!isXPostHtml(content.html_content) && <h2>{content.title}</h2>}
         {parts.length > 0 && <p className="content-author">{parts.join(' • ')}</p>}
       </div>
     );

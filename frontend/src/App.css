@@ -3999,6 +3999,48 @@ blockquote.twitter-tweet.tweet-quoted {
   padding: 12px;
 }
 
+/* An X post saved as an article (x-post.ts): a row with the profile picture, name and handle,
+   the text and photos as in any article, and a small line with the time and views. Not scoped
+   to .x-post, because the read-along shows each of these blocks on its own */
+.x-post-author {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 0.5em;
+  margin: 0 0 1em 0;
+}
+/* The Content tab sizes every image to the full width (.article-content img), so this needs
+   as much weight as that rule */
+img.x-post-avatar,
+.article-content .x-post-author img.x-post-avatar {
+  width: 40px !important;
+  height: 40px !important;
+  margin: 0 !important;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.x-post-handle,
+.article-content .x-post-handle {
+  color: var(--t3);
+  text-decoration: none;
+}
+.x-post-media {
+  margin: 1em 0;
+}
+.x-post-media img {
+  border-radius: 12px;
+  border: 1px solid var(--bg-raised);
+}
+.x-post-meta {
+  color: var(--t3);
+  font-size: 0.85em;
+}
+.x-post-meta a,
+.article-content .x-post-meta a {
+  color: inherit;
+  text-decoration: none;
+}
+
 .article-content a {
   color: #3b82f6;
   text-decoration: underline;
