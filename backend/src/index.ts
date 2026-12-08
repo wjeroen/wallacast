@@ -1,3 +1,5 @@
+// First, so every outgoing connection gets the post-quantum key exchange order
+import './config/tls-groups.js';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -6,10 +8,14 @@ import { fileURLToPath } from 'url';
 import { safeFetch, AUDIO_REDIRECT_HOPS } from './services/url-guard.js';
 import { verifyAudioToken } from './services/audio-token.js';
 import { initializeDatabase, closePool } from './database/db.js';
-import { ensureStorageDirectories, isPersistentVolume } from './config/storage.js';
+import { ensureStorageDirectories, isPersistentVolume, reportVolume } from './config/storage.js';
 import { getAudioFileSize, createAudioReadStream, migrateAudioBlobsToDisk, clearMigratedAudioBlobs } from './services/audio-storage.js';
 import { getCachedPodcastAudioSize, cachedPodcastAudioPath } from './services/podcast-cache.js';
 import { createReadStream } from 'fs';
+import type { Readable } from 'stream';
+import { startHourlyMemoryLog } from './services/memory-log.js';
+import { startYouTubeRefresh } from './services/youtube-refresh.js';
+import { startArchiveCleanup } from './services/archive.js';
 import contentRouter from './routes/content.js';
 import podcastRouter from './routes/podcasts.js';
 import queueRouter from './routes/queue.js';
@@ -17,6 +23,7 @@ import transcriptionRouter from './routes/transcription.js';
 import authRouter from './routes/auth.js';
 import usersRouter from './routes/users.js';
 import wallabagRouter from './routes/wallabag.js';
+import remoteRouter from './routes/remote.js';
 import { requireAuth, requireDatabaseReady } from './middleware/auth.js';
 import { bootstrapFirstUser } from './services/auth.js';
 import { query } from './database/db.js';
@@ -77,6 +84,24 @@ app.use('/api/auth', requireDatabaseReady, authRouter);
 // asks for more). Returns null when the header is malformed or the range cannot be satisfied,
 // so the caller can answer 416 with "Content-Range: bytes */<size>" instead of emitting a NaN
 // Content-Length.
+
+// Sends an audio stream (a file, or a podcast's own server through the proxy) to the browser.
+// When the browser stops listening before the end (it seeks, skips, or closes the page), the
+// source is destroyed. A plain pipe() left it paused, with its file or connection open until
+// the process restarted. node-fetch joins the proxy's body to the upstream response with
+// stream.pipeline(), so destroying the body also closes the upstream connection.
+function sendAudioStream(
+  res: express.Response,
+  source: Readable,
+  onError: (err: Error) => void
+): void {
+  source.on('error', onError);
+  res.on('close', () => {
+    if (!res.writableFinished) source.destroy();
+  });
+  source.pipe(res);
+}
+
 function parseAudioRange(
   rangeHeader: string,
   totalSize: number,
@@ -174,7 +199,7 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
           'Content-Type': 'audio/mpeg',
           'Cache-Control': 'public, max-age=31536000',
         });
-        createAudioReadStream(summaryKey, start, end).on('error', onSummaryStreamError).pipe(res);
+        sendAudioStream(res, createAudioReadStream(summaryKey, start, end), onSummaryStreamError);
       } else {
         res.writeHead(200, {
           'Content-Length': summarySize,
@@ -182,7 +207,7 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
           'Content-Type': 'audio/mpeg',
           'Cache-Control': 'public, max-age=31536000',
         });
-        createAudioReadStream(summaryKey).on('error', onSummaryStreamError).pipe(res);
+        sendAudioStream(res, createAudioReadStream(summaryKey), onSummaryStreamError);
       }
       return;
     }
@@ -194,9 +219,11 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
     // the requested bytes are fetched upstream, never the full file.
     // -------------------------------------------------------------------------
     if (type === 'podcast_episode' && audioUrl) {
-      // Transient cache first (SoundCloud-class hosts, see podcast-cache.ts):
-      // a clean CBR local file gives exact byte-range seeking, no proxy fragility.
-      const cachedSize = await getCachedPodcastAudioSize(req.params.id);
+      // Transient cache first (SoundCloud-class hosts and quiet episodes, see podcast-cache.ts):
+      // a clean CBR local file gives exact byte-range seeking, no proxy fragility. `copy=0`: the
+      // player opened the episode before a copy existed, and keeps its own file to the end, so
+      // a copy made meanwhile never swaps the bytes under the playing audio.
+      const cachedSize = req.query.copy === '0' ? null : await getCachedPodcastAudioSize(req.params.id);
       if (cachedSize !== null) {
         const cachedPath = cachedPodcastAudioPath(req.params.id);
         const onCacheError = (err: Error) => {
@@ -216,14 +243,14 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
             'Content-Length': end - start + 1,
             'Content-Type': 'audio/mpeg',
           });
-          createReadStream(cachedPath, { start, end }).on('error', onCacheError).pipe(res);
+          sendAudioStream(res, createReadStream(cachedPath, { start, end }), onCacheError);
         } else {
           res.writeHead(200, {
             'Content-Length': cachedSize,
             'Accept-Ranges': 'bytes',
             'Content-Type': 'audio/mpeg',
           });
-          createReadStream(cachedPath).on('error', onCacheError).pipe(res);
+          sendAudioStream(res, createReadStream(cachedPath), onCacheError);
         }
         return;
       }
@@ -261,10 +288,10 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
       if (!upstreamRes.body) return res.end();
 
       // node-fetch body is a Node.js ReadableStream, pipe it directly to the
-      // Express response. Same pattern used by transcription.ts for podcast audio.
-      // Never buffers the full file: each chunk flows through as it arrives.
-      upstreamRes.body.pipe(res);
-      upstreamRes.body.on('error', (err: Error) => {
+      // Express response. Never buffers the full file: each chunk flows through as it
+      // arrives.
+      // node-fetch types the body as NodeJS.ReadableStream, at runtime it is a PassThrough
+      sendAudioStream(res, upstreamRes.body as unknown as Readable, (err: Error) => {
         console.error('[AudioProxy] Stream error:', err.message);
         if (!res.writableEnded) res.end();
       });
@@ -298,7 +325,7 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
           'Content-Type': 'audio/mpeg',
           'Cache-Control': 'public, max-age=31536000',
         });
-        createAudioReadStream(req.params.id, start, end).on('error', onStreamError).pipe(res);
+        sendAudioStream(res, createAudioReadStream(req.params.id, start, end), onStreamError);
       } else {
         res.writeHead(200, {
           'Content-Length': diskSize,
@@ -306,7 +333,7 @@ app.get('/api/content/:id/audio', requireDatabaseReady, async (req, res) => {
           'Content-Type': 'audio/mpeg',
           'Cache-Control': 'public, max-age=31536000',
         });
-        createAudioReadStream(req.params.id).on('error', onStreamError).pipe(res);
+        sendAudioStream(res, createAudioReadStream(req.params.id), onStreamError);
       }
       return;
     }
@@ -393,6 +420,7 @@ app.use('/api/content', requireDatabaseReady, requireAuth, contentRouter);
 app.use('/api/podcasts', requireDatabaseReady, requireAuth, podcastRouter);
 app.use('/api/queue', requireDatabaseReady, requireAuth, queueRouter);
 app.use('/api/transcription', requireDatabaseReady, requireAuth, transcriptionRouter);
+app.use('/api/remote', requireDatabaseReady, requireAuth, remoteRouter);
 app.use('/api/wallabag', requireDatabaseReady, wallabagRouter);
 
 // Log how much disk the database is using (audio blobs, transcripts, etc.) to the
@@ -448,7 +476,10 @@ async function logStorageStats() {
 // Warn loudly at startup about missing security-critical env vars. We do NOT crash (the server
 // must stay up for health checks, per the db.ts philosophy), but silence was the real risk:
 // without ENCRYPTION_KEY every user's provider API key is stored as PLAINTEXT, and without
-// JWT_SECRET all sessions drop on each restart. Production only, so local dev stays quiet.
+// JWT_SECRET a new random secret is made on each boot. Logins survive that (the refresh
+// tokens live in user_sessions and do not use the secret, and the app renews its 15-minute
+// access tokens by itself), but every private audio link (?t=, services/audio-token.ts)
+// changes on each restart. Production only, so local dev stays quiet.
 function warnMissingSecurityEnv() {
   if (process.env.NODE_ENV !== 'production') return;
   const key = process.env.ENCRYPTION_KEY;
@@ -456,7 +487,7 @@ function warnMissingSecurityEnv() {
     console.error('🔓 [SECURITY] ENCRYPTION_KEY is missing or not 64 hex chars: user API keys and Wallabag passwords are being stored as PLAINTEXT. Set a 64-hex-char ENCRYPTION_KEY (see RAILWAY_DEPLOYMENT.md).');
   }
   if (!process.env.JWT_SECRET) {
-    console.error('🔑 [SECURITY] JWT_SECRET is missing: a random secret is generated each boot, so everyone is logged out on every redeploy. Set a stable JWT_SECRET (see RAILWAY_DEPLOYMENT.md).');
+    console.error('🔑 [SECURITY] JWT_SECRET is missing: a random secret is generated each boot, so every private audio link changes on each redeploy (logins survive, the app renews them). Set a stable JWT_SECRET (see RAILWAY_DEPLOYMENT.md).');
   }
 }
 
@@ -468,6 +499,7 @@ async function start() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Wallacast API server running on http://0.0.0.0:${PORT}`);
   });
+  startHourlyMemoryLog();
 
   // Graceful shutdown handler
   const shutdown = async (signal: string) => {
@@ -517,6 +549,7 @@ async function start() {
 
       // Log storage breakdown to Railway logs (fire-and-forget, never blocks startup)
       logStorageStats().catch(() => {});
+      reportVolume();
 
       // Migrate audio blobs out of Postgres onto the volume (fire-and-forget, never blocks
       // startup). COPY is non-destructive and idempotent, safe to run every boot. The
@@ -545,6 +578,11 @@ async function start() {
           console.error('🎵 [AudioMigration] Stopped:', err?.message || err);
         }
       })();
+
+      // Reads stored YouTube details again before YouTube's 30-day limit (hourly, first run
+      // after 5 minutes)
+      startYouTubeRefresh();
+      startArchiveCleanup();
       break;
     } catch (error) {
       retries--;

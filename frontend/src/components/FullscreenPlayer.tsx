@@ -43,15 +43,31 @@ import {
   FolderDown,
   History,
   ListMusic,
+  TvMinimalPlay,
+  PanelTopClose,
+  PanelTopOpen,
+  Maximize,
+  RectangleHorizontal,
+  UnfoldVertical,
+  FoldVertical,
+  ChevronLeft,
+  ChevronRight,
+  Newspaper,
+  NotebookPen,
+  Podcast,
+  FileText,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { pageZoom } from '../desktop-fit';
 import { contentAPI, userSettingsAPI } from '../api';
 import { htmlToMarkdown, markdownToHtml, contentToMarkdown } from '../markdown';
 import { safeHtml, safeArticleHtml } from '../sanitize';
-import { cleanHtml, displayUrl, formatTime, getDomainFromUrl, hasAnyAudio } from '../format';
+import { linkDescriptionTimestamps, youtubeLinkSeconds } from '../timestamps';
+import { cleanHtml, compactCount, displayUrl, formatTime, getDomainFromUrl, hasAudioBadge, hasPlayableMedia } from '../format';
 import { useContentStore } from '../store/contentStore';
 import { useQueueStore } from '../store/queueStore';
 import { TagEditor } from './TagEditor';
+import { GenerationStatus } from './GenerationStatus';
 import { collectTagCounts } from '../tags';
 import { loadCopyContentOptions } from '../copy-settings';
 import { Tag as TagIcon, Plus as PlusIcon } from 'lucide-react';
@@ -78,6 +94,16 @@ interface LLMAlignmentElement {
 
 interface FullscreenPlayerProps {
   content: ContentItem;
+  // A video item's YouTube player (built by AudioPlayer), shown between the header and the
+  // tabs, and why it cannot play when YouTube refused it
+  video?: React.ReactNode;
+  videoError?: string | null;
+  // Video items: whether the video box is hidden, and the toggle (hiding pauses the video)
+  videoHidden?: boolean;
+  onToggleVideo?: () => void;
+  // Video items while the video plays and is shown: the full-screen button at the end of
+  // the timeline (AudioPlayer puts the video box itself in full screen)
+  onVideoFullscreen?: () => void;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -96,6 +122,9 @@ interface FullscreenPlayerProps {
   onSkipForward: () => void;
   onSpeedChange: (speed: number) => void;
   onToggleSpeed: () => void;
+  // Holding the speed button plays at 2x until it is let go (AudioPlayer)
+  onHoldSpeedStart?: () => void;
+  onHoldSpeedEnd?: () => void;
   onSetSleepTimer: (minutes: number | null) => void;
   // Which audio the player is effectively playing ('summary' disables all
   // read-along highlighting/seeking, whose timestamps belong to the original).
@@ -115,19 +144,22 @@ interface FullscreenPlayerProps {
   onRemoveSummary?: () => void;
   onGenerateSummaryAudio?: () => void;
   onRegenerateTranscript?: () => void;
+  onCancelGeneration?: () => void;
+  onDismissError?: (kind: 'generation' | 'summary' | 'summary_audio') => void;
   onContentUpdated?: (updated: ContentItem) => void;
   themeMode: 'dark' | 'light' | 'system';
   onCycleTheme: () => void;
   // Queue integration
-  onSkipNextTrack?: () => void;
-  onSkipPrevTrack?: () => void;
+  // Called with whether the audio was playing, which the next item then follows
+  onSkipNextTrack?: (wasPlaying: boolean) => void;
+  onSkipPrevTrack?: (wasPlaying: boolean) => void;
   hasNextTrack?: boolean;
   hasPrevTrack?: boolean;
   onPlayQueueItem?: (item: ContentItem) => void;
   initialTab?: string;
 }
 
-type TabType = 'content' | 'description' | 'comments' | 'read-along' | 'summary' | 'history' | 'queue';
+type TabType = 'content' | 'description' | 'read-along' | 'summary' | 'history' | 'queue';
 
 // Tab bar labels and icons. Tab labels stay visible at every width, only the
 // autoscroll toggle's text collapses on narrow screens (its .tab-label span).
@@ -137,7 +169,6 @@ type TabType = 'content' | 'description' | 'comments' | 'read-along' | 'summary'
 const TAB_LABELS: Record<TabType, string> = {
   'content': 'Content',
   'description': 'Description',
-  'comments': 'Comments',
   'read-along': 'Transcript',
   'summary': 'Summary',
   'history': 'History',
@@ -151,12 +182,17 @@ const SUMMARY_SCROLL_EASING = 0.08;
 const TAB_ICONS: Record<TabType, LucideIcon> = {
   'content': AlignLeft,
   'description': Info,
-  'comments': MessageCircle,
   'read-along': Captions,
   'summary': MessageSquareText,
   'history': History,
   'queue': ListMusic,
 };
+
+// The tab an item opens on: the description for podcasts and videos, the Transcript tab
+// ('read-along') for articles and texts.
+function defaultTabFor(content: ContentItem): TabType {
+  return content.type === 'podcast_episode' || content.type === 'video' ? 'description' : 'read-along';
+}
 
 // Human-readable label for a version snapshot's source (the action that overwrote it).
 function versionSourceLabel(source: ContentVersion['source']): string {
@@ -174,6 +210,71 @@ const FONT_SCALES = [0.75, 0.875, 1, 1.125, 1.25, 1.5, 1.75];
 
 // Sleep-timer durations for the playback-options panel (Off is its own chip)
 const SLEEP_TIMER_OPTIONS = [5, 10, 15, 30, 45, 60];
+
+// A button that does one thing when tapped and another while it is held: after HOLD_MS
+// the hold starts, letting go ends it, and the click that follows a hold is swallowed.
+// Chrome's long-press menu (in desktop mode) and text selection are blocked on it, which
+// Wallacast can do on its own buttons but not inside YouTube's player.
+const HOLD_MS = 350;
+function useHoldButton(onTap: () => void, onHoldStart?: () => void, onHoldEnd?: () => void) {
+  const timer = useRef<number | null>(null);
+  const holding = useRef(false);
+  const swallowClick = useRef(false);
+  const holdEndRef = useRef(onHoldEnd);
+  useEffect(() => {
+    holdEndRef.current = onHoldEnd;
+  });
+  const end = () => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (holding.current) {
+      holding.current = false;
+      swallowClick.current = true;
+      holdEndRef.current?.();
+    }
+  };
+  // A hold still running when the button goes away (the player closes) ends with it
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    if (holding.current) holdEndRef.current?.();
+  }, []);
+  return {
+    onPointerDown: (e: React.PointerEvent) => {
+      swallowClick.current = false;
+      if (!onHoldStart || e.button !== 0) return;
+      timer.current = window.setTimeout(() => {
+        timer.current = null;
+        holding.current = true;
+        onHoldStart();
+      }, HOLD_MS);
+    },
+    onPointerUp: end,
+    onPointerCancel: end,
+    onPointerLeave: end,
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    onClick: () => {
+      if (swallowClick.current) {
+        swallowClick.current = false;
+        return;
+      }
+      onTap();
+    },
+  };
+}
+
+// Where the player's buttons sit on a wide touch screen (an unfolded phone, a tablet):
+// moved with the arrows beside them, like a foldable's PIN pad, and remembered per device.
+type ControlsAlign = 'left' | 'center' | 'right';
+const CONTROLS_ALIGN_ORDER: ControlsAlign[] = ['left', 'center', 'right'];
+function getStoredControlsAlign(): ControlsAlign {
+  try {
+    const stored = localStorage.getItem('wallacast-controls-align');
+    if (stored === 'left' || stored === 'right') return stored;
+  } catch { /* private mode */ }
+  return 'center';
+}
 
 function getStoredFontScale(): number {
   const stored = localStorage.getItem('readerFontScale');
@@ -292,6 +393,8 @@ interface QueueRowProps {
   canMoveUp?: boolean;
   canMoveDown?: boolean;
 }
+const TYPE_NAMES: Record<string, string> = { article: 'Article', text: 'Text', podcast_episode: 'Podcast', video: 'Video', pdf: 'PDF' };
+
 function QueueRow({ item, isCurrent, onPlay, onRemove, onMoveUp, onMoveDown, canMoveUp, canMoveDown }: QueueRowProps) {
   // Two-tap remove: first tap arms the button with a visible warning state,
   // a second tap within the timeout actually removes. Guards against stray
@@ -330,10 +433,37 @@ function QueueRow({ item, isCurrent, onPlay, onRemove, onMoveUp, onMoveDown, can
             {item.title}
           </div>
           <div className="queue-row-meta">
-            {item.type === 'podcast_episode' && item.podcast_show_name
-              ? item.podcast_show_name
-              : (item.author || '')}
-            {!item.audio_url && <span className="queue-row-noaudio"> • no audio</span>}
+            {/* No empty author span: its gap would push the chips off the left edge */}
+            {(() => {
+              const by = item.type === 'podcast_episode' && item.podcast_show_name ? item.podcast_show_name : item.author;
+              return by ? <span className="queue-row-author">{by}</span> : null;
+            })()}
+            {/* The library card's chips, thinner and mostly icons: the type, Audio (or No
+                audio when nothing plays), the summary (with the speaker when it has audio),
+                and archived */}
+            <span className="queue-row-chips">
+              <span className={`queue-chip type-${item.type}`} title={TYPE_NAMES[item.type] ?? item.type}>
+                {item.type === 'article' && <Newspaper size={11} />}
+                {item.type === 'text' && <NotebookPen size={11} />}
+                {item.type === 'podcast_episode' && <Podcast size={11} />}
+                {item.type === 'video' && <TvMinimalPlay size={11} />}
+                {item.type === 'pdf' && <FileText size={11} />}
+              </span>
+              {hasAudioBadge(item) ? (
+                <span className="queue-chip audio"><Volume2 size={10} /> Audio</span>
+              ) : !hasPlayableMedia(item) && (
+                <span className="queue-chip no-audio">No audio</span>
+              )}
+              {item.summary_generated_at && (
+                <span className="queue-chip summary" title={item.summary_audio_url ? 'Summary with audio' : 'Summary'}>
+                  <MessageSquareText size={10} />
+                  {item.summary_audio_url && <Volume2 size={10} />}
+                </span>
+              )}
+              {item.is_archived && (
+                <span className="queue-chip archived" title="Archived"><Archive size={10} /></span>
+              )}
+            </span>
           </div>
         </div>
       </div>
@@ -372,6 +502,11 @@ function QueueRow({ item, isCurrent, onPlay, onRemove, onMoveUp, onMoveDown, can
 
 export function FullscreenPlayer({
   content,
+  video,
+  videoError,
+  videoHidden = false,
+  onToggleVideo,
+  onVideoFullscreen,
   isPlaying,
   currentTime,
   duration,
@@ -386,6 +521,8 @@ export function FullscreenPlayer({
   onSkipBackward,
   onSkipForward,
   onToggleSpeed,
+  onHoldSpeedStart,
+  onHoldSpeedEnd,
   onSetSleepTimer,
   playingVariant = null,
   preferSummaryAudio = false,
@@ -401,6 +538,8 @@ export function FullscreenPlayer({
   onRemoveSummary,
   onGenerateSummaryAudio,
   onRegenerateTranscript,
+  onCancelGeneration,
+  onDismissError,
   onContentUpdated,
   themeMode,
   onCycleTheme,
@@ -422,16 +561,29 @@ export function FullscreenPlayer({
   const moveUp = useQueueStore(s => s.moveUp);
   const moveDown = useQueueStore(s => s.moveDown);
   const clearQueue = useQueueStore(s => s.clearQueue);
-  const getNonManualItems = useQueueStore(s => s.getNonManualItems);
-  // Re-derive non-manual items when queue/context/shuffle changes OR current item changes
+  const getUpNextItems = useQueueStore(s => s.getUpNextItems);
+  const getPreviousItems = useQueueStore(s => s.getPreviousItems);
+  const played = useQueueStore(s => s.played);
+  const allItems = useContentStore(s => s.allItems);
+  // Re-derive the lists when queue/context/shuffle, the library (an archive) or the current
+  // item changes
   const nonManualItems = useMemo(
-    () => getNonManualItems(content.id),
-    [getNonManualItems, content.id, manualItems, libraryContext, shuffleNonManual]
+    () => getUpNextItems(content.id),
+    // The store getters read this state themselves, so it is listed only to recompute
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [getUpNextItems, content.id, manualItems, libraryContext, shuffleNonManual, allItems]
   );
-  // Default tab: 'description' for podcasts, 'read-along' (now labeled "Content") for everything else
-  const [activeTab, setActiveTab] = useState<TabType>(
-    content.type === 'podcast_episode' ? 'description' : 'read-along'
+  const previousItems = useMemo(
+    () => getPreviousItems(content.id),
+    // The store getters read this state themselves, so it is listed only to recompute
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [getPreviousItems, content.id, manualItems, libraryContext, shuffleNonManual, allItems, played]
   );
+  // The Queue tab's lower section shows Up next, or Previous (where the previous button goes)
+  const [showPrevious, setShowPrevious] = useState(false);
+  // Default tab: 'description' for podcasts and videos, 'read-along' (labeled "Transcript")
+  // for everything else
+  const [activeTab, setActiveTab] = useState<TabType>(defaultTabFor(content));
   // Per-tab scroll position memory: save when leaving a tab, restore when entering
   const tabScrollPositions = useRef<Record<string, number>>({});
   const tabContentRef = useRef<HTMLDivElement>(null);
@@ -456,6 +608,50 @@ export function FullscreenPlayer({
   // Playback-options panel (sleep timer presets + the global Prefer-summary-audio toggle)
   const [showPlaybackPanel, setShowPlaybackPanel] = useState(false);
   const playbackPanelRef = useRef<HTMLDivElement>(null);
+  const speedButton = useHoldButton(onToggleSpeed, onHoldSpeedStart, onHoldSpeedEnd);
+  // Two views that give the content more room, with the same slim controls (the timeline
+  // and one row of buttons) and no header:
+  // - focus: the video (if shown) keeps its box, the tabs and their text get the rest, so a
+  //   transcript or description is easy to follow
+  // - cinema: a shown video also takes the tabs' place. Without a shown video it looks
+  //   like focus.
+  // Their buttons sit at the end of the timeline, so they need one. The view stays when the
+  // next item plays and ends with the player (minimizing or closing).
+  type ViewMode = 'normal' | 'focus' | 'cinema';
+  const [viewMode, setViewMode] = useState<ViewMode>('normal');
+  // Leaving cinema goes back to the view it was entered from
+  const [viewBeforeCinema, setViewBeforeCinema] = useState<Exclude<ViewMode, 'cinema'>>('normal');
+  const focusOn = viewMode !== 'normal' && playingVariant !== null;
+  const cinemaOn = focusOn && viewMode === 'cinema' && !!video;
+  const toggleCinema = () => {
+    if (viewMode === 'cinema') {
+      setViewMode(viewBeforeCinema);
+    } else {
+      setViewBeforeCinema(viewMode);
+      setViewMode('cinema');
+    }
+  };
+  const [controlsAlign, setControlsAlign] = useState<ControlsAlign>(getStoredControlsAlign);
+  const moveControls = (step: -1 | 1) => {
+    const next = CONTROLS_ALIGN_ORDER[Math.max(0, Math.min(2, CONTROLS_ALIGN_ORDER.indexOf(controlsAlign) + step))];
+    setControlsAlign(next);
+    try { localStorage.setItem('wallacast-controls-align', next); } catch { /* private mode */ }
+  };
+  // The arrows show only where CSS allows (a wide touch screen, see .align-arrow in App.css)
+  const alignArrows = (
+    <>
+      {controlsAlign !== 'left' && (
+        <button type="button" className="align-arrow align-arrow-left" onClick={() => moveControls(-1)} title="Move the buttons left" aria-label="Move the buttons left">
+          <ChevronLeft size={20} />
+        </button>
+      )}
+      {controlsAlign !== 'right' && (
+        <button type="button" className="align-arrow align-arrow-right" onClick={() => moveControls(1)} title="Move the buttons right" aria-label="Move the buttons right">
+          <ChevronRight size={20} />
+        </button>
+      )}
+    </>
+  );
   // Content store for star/archive/delete/tag actions
   const { toggleStarred, toggleArchived, deleteItem, updateItem, setItemTags } = useContentStore();
   // Tag editor popup + the library-wide tag list it offers
@@ -580,6 +776,10 @@ export function FullscreenPlayer({
 
   // Total comment count including all nested replies
   const totalCommentCount = useMemo(() => countAllComments(parsedComments), [parsedComments]);
+  // A video stores only YouTube's most relevant comment threads, so its header shows YouTube's
+  // own total (comment_count)
+  const videoCommentTotal = content.type === 'video' ? (content.comment_count ?? 0) : 0;
+  const headerCommentCount = content.type === 'video' ? videoCommentTotal : totalCommentCount;
 
   // Parse content alignment data if available
   const parsedAlignment = useMemo(() => {
@@ -677,6 +877,20 @@ export function FullscreenPlayer({
   const onSeekRef = useRef(onSeek);
   onSeekRef.current = playingSummaryAudio ? () => {} : onSeek;
 
+  // A podcast description with its chapter times as buttons (timestamps.ts). Only for the
+  // full episode: during summary audio the description stays plain text, and onSeekRef
+  // ignores taps anyway. The length limit is the loaded file's own duration (dynamically
+  // inserted ads can change it), else the stored duration, never the summary audio's.
+  const descriptionMaxSeconds = !playingSummaryAudio && Number.isFinite(duration) && duration > 0
+    ? duration
+    : content.duration || 0;
+  const descriptionHtml = useMemo(
+    () => playingSummaryAudio
+      ? safeDescriptionHtml
+      : linkDescriptionTimestamps(safeDescriptionHtml, descriptionMaxSeconds),
+    [safeDescriptionHtml, playingSummaryAudio, descriptionMaxSeconds]
+  );
+
   const readAlongParts = useMemo(() => {
     if (!isLLMAlignment || !parsedAlignment?.elements) return null;
     const elements = parsedAlignment.elements as LLMAlignmentElement[];
@@ -759,7 +973,7 @@ export function FullscreenPlayer({
       const meta = el.commentMeta;
       const metaStr = buildCommentMetadata(meta, isLW, isSub);
       return (
-        // Odd depths get the alternate shade, same rule as the Comments tab.
+        // Odd depths get the alternate shade, same rule as CommentComponent.
         <div className={`comment${nodeDepth % 2 === 1 ? ' comment-alt' : ''}`} key={`comment-${globalIndex}`}>
           <div
             id={`ra-el-${globalIndex}`}
@@ -845,7 +1059,7 @@ export function FullscreenPlayer({
   onTranscriptWordClickRef.current = playingSummaryAudio ? () => {} : onTranscriptWordClick;
 
   const transcriptDisplayWords = useMemo(() => {
-    if (content.type !== 'podcast_episode') return null;
+    if (content.type !== 'podcast_episode' && content.type !== 'video') return null;
     if (transcriptWords.length > 0) {
       return transcriptWords.map(w => (w.word || '').replace(/^\s+/, ''));
     }
@@ -879,7 +1093,7 @@ export function FullscreenPlayer({
   // whole range is then re-applied from scratch.
   const appliedReadUpToRef = useRef(-1);
   useEffect(() => {
-    const isWordView = activeTab === 'read-along' && !isLLMAlignment && content.type === 'podcast_episode';
+    const isWordView = activeTab === 'read-along' && !isLLMAlignment && (content.type === 'podcast_episode' || content.type === 'video');
     if (!isWordView) {
       appliedReadUpToRef.current = -1;
       return;
@@ -910,11 +1124,16 @@ export function FullscreenPlayer({
   const availableTabs = useMemo(() => {
     const tabs: TabType[] = [];
     const isArticleOrText = content.type === 'article' || content.type === 'text';
-    const isGeneratingNow = !!content.generation_status && !['idle', 'completed', 'failed'].includes(content.generation_status);
+    // Audio, transcript or alignment work in progress. A refetch ('fetching') makes no audio.
+    const isGeneratingNow = !!content.generation_status && !['idle', 'completed', 'failed', 'fetching'].includes(content.generation_status);
     const hasReadAlongData = !!content.audio_url || hasAlignment || isGeneratingNow;
 
-    // Tab order: Description (podcasts) · Read-along · Content · History · Summary · Queue
+    // Tab order: Description (podcasts, videos) · Read-along · Content · History · Summary · Queue
     if (content.type === 'podcast_episode') {
+      tabs.push('description');
+      tabs.push('read-along');
+    } else if (content.type === 'video') {
+      // The YouTube description, and the transcript Gemini writes (like a podcast's)
       tabs.push('description');
       tabs.push('read-along');
     } else if (isArticleOrText) {
@@ -928,14 +1147,15 @@ export function FullscreenPlayer({
       tabs.push('read-along');
     }
 
-    if ((content.summary || '').trim()) tabs.push('summary');
+    if ((content.summary || '').trim() || content.summary_status === 'generating') tabs.push('summary');
     // Queue is a listening feature: audio-less items hide it (the queue only
     // lists audio items and autoplay skips them, while the prev/next buttons
     // walk everything, so showing it there would just contradict the buttons).
-    // Summary audio counts: a summary-audio-only item is a playable audio item.
-    if (hasAnyAudio(content)) tabs.push('queue');
+    // Summary audio counts: a summary-audio-only item is a playable audio item, and a
+    // video plays too.
+    if (hasPlayableMedia(content)) tabs.push('queue');
     return tabs;
-  }, [content.type, content.audio_url, content.summary_audio_url, content.generation_status, content.summary, hasAlignment, versions.length, content.versions_count]);
+  }, [content.type, content.audio_url, content.summary_audio_url, content.generation_status, content.summary, content.summary_status, hasAlignment, versions.length, content.versions_count]);
 
   // Auto-select first available tab if current one disappeared.
   // NOTE: this condition is mirrored in the scroll-reset effect below (it
@@ -958,33 +1178,46 @@ export function FullscreenPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content.id, initialTab]);
 
-  // The default tab follows the audio actually PLAYING (user decision 2026-08-18):
-  // opening or advancing into an item whose effective audio is the summary snaps to
-  // the Summary tab (overriding tab persistence, since the read-along views would
-  // show text the playing audio does not narrate). Toggling the mode on an item
-  // with both audios flips between Summary and the item's normal default. Items
-  // playing their original audio keep the existing persistence behavior.
-  // NOTE: both branches below (playingVariant === 'summary', and the return-to-default
-  // when leaving summary playback) are mirrored in the scroll-reset effect below. Keep
-  // them in sync. prevTabFollowRef is written by a dedicated recorder effect DEFINED
-  // AFTER the scroll-reset effect, so this effect and the scroll-reset effect both read
-  // the true previous item/variant during the same commit.
-  const prevTabFollowRef = useRef<{ id: number | null; variant: 'original' | 'summary' | null }>({ id: null, variant: null });
+  // The tab follows the summary audio once it actually PLAYS (user decisions 2026-08-18
+  // and 2026-10-06): when the summary audio starts, by Play, autoplay, or toggling the
+  // mode during playback, the player moves to the Summary tab, since the read-along
+  // views would show text that audio does not narrate. Opening an item whose audio
+  // would be the summary does NOT move it, so an item opened for reading stays on its
+  // normal tab until you press Play. It moves once per item, so a manual switch away
+  // while the summary plays sticks. When the audio becomes the original again (the mode
+  // toggled, or you moved on to an item playing its full audio, reported 2026-09-04: the
+  // next item stayed stuck on the Summary tab), a tab that this rule moved returns to
+  // the item's default.
+  // summaryFollowedId is STATE, not a ref, so the scroll-reset effect below reads the
+  // same value this effect decided from during the same commit.
+  // NOTE: followSummaryNow and leaveSummaryNow are mirrored in the scroll-reset effect.
+  const [summaryFollowedId, setSummaryFollowedId] = useState<number | null>(null);
+  const followSummaryNow = playingVariant === 'summary' && isPlaying && summaryFollowedId !== content.id;
+  const leaveSummaryNow = playingVariant === 'original' && summaryFollowedId !== null;
+  const followEffectItemRef = useRef<number | null>(null);
   useEffect(() => {
-    const prev = prevTabFollowRef.current;
-    if (playingVariant === 'summary') {
-      if (prev.id !== content.id || prev.variant !== 'summary') setActiveTab('summary');
+    const sameItem = followEffectItemRef.current === content.id;
+    followEffectItemRef.current = content.id;
+    if (followSummaryNow) {
+      setSummaryFollowedId(content.id);
+      // Play pressed on an open item: keep the tab's scroll for a switch back, then land
+      // where the summary audio is. On an item change the scroll-reset effect lands it.
+      if (sameItem && activeTab !== 'summary') {
+        if (tabContentRef.current) tabScrollPositions.current[activeTab] = tabContentRef.current.scrollTop;
+        setTimeout(() => {
+          if (autoScroll) snapSummaryRef.current();
+          else if (tabContentRef.current) tabContentRef.current.scrollTop = 0;
+        }, 100);
+      }
+      setActiveTab('summary');
       return;
     }
-    // Back on the original audio, either because the mode toggled on the SAME item or
-    // because we advanced from a summary-playing item into one playing its full audio
-    // (reported 2026-09-04: the next item stayed stuck on the Summary tab): return to
-    // the item's default tab.
-    if (prev.variant === 'summary' && playingVariant === 'original') {
-      setActiveTab(content.type === 'podcast_episode' ? 'description' : 'read-along');
+    if (playingVariant !== 'summary' && summaryFollowedId !== null) {
+      setSummaryFollowedId(null);
+      if (leaveSummaryNow) setActiveTab(defaultTabFor(content));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content.id, playingVariant]);
+  }, [content.id, playingVariant, isPlaying]);
 
   // Scroll active element into view, with progressive intra-element scrolling for tall elements
   const scrollToActive = useCallback(() => {
@@ -1004,10 +1237,13 @@ export function FullscreenPlayer({
     const container = element.closest('.fullscreen-tab-content') as HTMLElement | null;
     if (!container) return;
 
+    // getBoundingClientRect() is in window px, which the desktop-mode fit zooms
+    // (desktop-fit.ts), while clientHeight and scrollTop are not. pageZoom() is 1 otherwise.
+    const zoom = pageZoom();
     const elementRect = element.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
     const viewportHeight = container.clientHeight;
-    const elementHeight = elementRect.height;
+    const elementHeight = elementRect.height / zoom;
 
     // For short elements (< 60% of viewport), use simple center scroll
     if (elementHeight < viewportHeight * 0.6) {
@@ -1035,7 +1271,7 @@ export function FullscreenPlayer({
     // At progress=1: bottom of element ~15% from bottom of viewport
     const padding = viewportHeight * 0.15;
     const scrollOffset = progress * Math.max(0, elementHeight - viewportHeight + 2 * padding);
-    const targetScroll = container.scrollTop + (elementRect.top - containerRect.top) - padding + scrollOffset;
+    const targetScroll = container.scrollTop + (elementRect.top - containerRect.top) / zoom - padding + scrollOffset;
 
     container.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
   }, [activeWordIndex, activeElementIndex, isLLMAlignment, currentTime, duration, parsedAlignment]);
@@ -1129,10 +1365,10 @@ export function FullscreenPlayer({
     let landingTab = activeTab;
     if (availableTabs.length > 0 && !availableTabs.includes(landingTab)) landingTab = availableTabs[0];
     if (initialTab === 'summary' && (content.summary || '').trim()) landingTab = 'summary';
-    if (playingVariant === 'summary') landingTab = 'summary';
-    else if (prevTabFollowRef.current.variant === 'summary' && playingVariant === 'original') {
+    if (followSummaryNow) landingTab = 'summary';
+    else if (leaveSummaryNow) {
       // Mirrors the follow-playing-summary effect's return-to-default branch.
-      landingTab = content.type === 'podcast_episode' ? 'description' : 'read-along';
+      landingTab = defaultTabFor(content);
     }
 
     const jumpToHighlight = landingTab === 'read-along' && autoScroll;
@@ -1153,14 +1389,6 @@ export function FullscreenPlayer({
     // auto-scroll or switches tabs mid-item.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content.id]);
-
-  // Recorder for prevTabFollowRef, deliberately defined AFTER both effects that read it
-  // (follow-playing-summary and the scroll-reset above): React runs effects in definition
-  // order, so both readers see the PREVIOUS item/variant during the same commit and this
-  // then records the current one. KEEP LAST of this group.
-  useEffect(() => {
-    prevTabFollowRef.current = { id: content.id, variant: playingVariant };
-  }, [content.id, playingVariant]);
 
   // Trigger scroll once when switching to read-along tab
   useEffect(() => {
@@ -1385,8 +1613,8 @@ export function FullscreenPlayer({
   }, []);
 
   // Archive/unarchive from the header button. Same behavior as a library card:
-  // one confirm popup when archiving would wipe generated audio (article/text,
-  // not starred, warning toggleable in Settings), instant otherwise.
+  // one confirm popup when archiving will remove generated audio 7 days later
+  // (article/text, not starred, warning toggleable in Settings), instant otherwise.
   const handleArchiveClick = async () => {
     const archiveWipesAudio = !!content.audio_url
       && (content.type === 'article' || content.type === 'text')
@@ -1397,7 +1625,7 @@ export function FullscreenPlayer({
         const res = await userSettingsAPI.get('warn_archive_removes_audio');
         warn = res.data.value !== 'false';
       } catch { /* setting unreadable, keep the warning */ }
-      if (warn && !confirm("Archiving removes this item's generated audio (starred items keep theirs). Archive anyway?")) return;
+      if (warn && !confirm("Archiving removes this item's generated audio after 7 days (starred items keep theirs). Archive anyway?")) return;
     }
     // toggleArchived does the optimistic store update + the server PATCH,
     // then fetch the fresh item for the player.
@@ -1445,7 +1673,7 @@ export function FullscreenPlayer({
   // tabs: "Fetched by wallacast/wallabag on [date]" (texts: "Last edited on
   // [date]") and "Audio generated on [date]".
   const renderProvenance = () => (
-    <div className="content-provenance" style={{ color: '#9ca3af', marginTop: '0.25rem', lineHeight: '1.6' }}>
+    <div className="content-provenance" style={{ color: 'var(--t3)', marginTop: '0.25rem', lineHeight: '1.6' }}>
       <div>
         {content.type === 'article'
           ? `Fetched by ${content.content_source || 'wallacast'} on ${(content.content_fetched_at || content.updated_at) ? new Date(content.content_fetched_at || content.updated_at!).toLocaleDateString('en-GB') : 'unknown date'}`
@@ -1484,7 +1712,7 @@ export function FullscreenPlayer({
 
   // --------------------------------------------------------------------------
   // LLM Read-Along Renderer
-  // Renders content EXACTLY like content tab + comments tab, with timestamps
+  // Renders content EXACTLY like the Content tab with its comments, with timestamps
   // --------------------------------------------------------------------------
   const renderLLMReadAlong = () => {
     if (!readAlongParts) return null;
@@ -1670,44 +1898,61 @@ export function FullscreenPlayer({
       case 'description':
         return (
           <div className="tab-content-display">
-            <h3>Podcast Description</h3>
+            <h3>{content.type === 'video' ? 'Video Description' : 'Podcast Description'}</h3>
             {content.description ? (
               <div
                 className="article-content"
                 style={{ marginTop: '1rem', whiteSpace: 'pre-wrap' }}
-                dangerouslySetInnerHTML={{ __html: safeDescriptionHtml }}
+                onClick={(e) => {
+                  // A chapter time moves the episode there. onSeek never starts or pauses
+                  // playback, so a playing episode plays on and a paused one stays paused.
+                  const time = (e.target as HTMLElement).closest<HTMLElement>('.description-timestamp');
+                  if (!time) return;
+                  const seconds = Number(time.dataset.seconds);
+                  if (Number.isFinite(seconds)) onSeekRef.current(seconds);
+                }}
+                dangerouslySetInnerHTML={{ __html: descriptionHtml }}
               />
             ) : (
               <p className="no-content">No description available</p>
             )}
-          </div>
-        );
-      case 'comments':
-        return (
-          <div className="tab-comments-display">
-            <div className="comments-header">
-              <h3>Comments ({totalCommentCount})</h3>
-              {onRefetch && (
-                <button className="refetch-button" title="Refetch content and comments from web" onClick={onRefetch}>
-                  <RefreshCw size={16} />
-                  <span className="refetch-text-full">Refetch from web</span>
-                  <span className="refetch-text-short">Refetch</span>
-                </button>
-              )}
-            </div>
-            {parsedComments.length > 0 ? (
-              <div className="comments-list">
-                {parsedComments.map((comment, index) => (
-                  <CommentComponent key={index} comment={comment} depth={0} isLessWrong={isLessWrongUrl} isSubstack={isSubstackUrl} />
-                ))}
+            {/* A video's most relevant YouTube comments, under its description as on YouTube.
+                Their likes are labeled like Substack's. A time in a comment moves the video
+                there (youtubeLinkSeconds) instead of opening YouTube, while the video itself plays
+                here. For a video that plays only on YouTube, or while its summary audio plays, the
+                link opens YouTube at that time. */}
+            {content.type === 'video' && parsedComments.length > 0 && (
+              <div
+                className="tab-comments-display"
+                style={{ marginTop: '2rem' }}
+                onClick={(e) => {
+                  const link = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
+                  if (content.embed_blocked || playingVariant === 'summary') return;
+                  const seconds = link ? youtubeLinkSeconds(link.href, content.url) : null;
+                  if (seconds === null) return;
+                  e.preventDefault();
+                  onSeekRef.current(seconds);
+                }}
+              >
+                <div className="read-along-comments-divider" />
+                <div className="comments-header">
+                  <h3>
+                    YouTube comments ({totalCommentCount}
+                    {videoCommentTotal > totalCommentCount && ` of ${videoCommentTotal.toLocaleString('en-US')}`})
+                  </h3>
+                </div>
+                <div className="comments-list">
+                  {parsedComments.map((comment, index) => (
+                    <CommentComponent key={index} comment={comment} depth={0} isLessWrong={false} isSubstack />
+                  ))}
+                </div>
               </div>
-            ) : (
-              <p className="no-content">No comments available. Click the refresh button to fetch comments.</p>
             )}
           </div>
         );
       case 'read-along': {
-        const isPodcast = content.type === 'podcast_episode';
+        // Podcasts and videos show their transcript word by word
+        const isPodcast = content.type === 'podcast_episode' || content.type === 'video';
         const isGenerating = content.generation_status && !['idle', 'completed', 'failed'].includes(content.generation_status);
         // What is actually running. The transcript job reports `current_operation` as
         // 'transcript' (set by the PATCH route) or 'transcribing' (set by the service), and
@@ -1727,21 +1972,47 @@ export function FullscreenPlayer({
           // Podcast: show word-by-word transcript or status messages.
           // The word spans come from the memoized transcriptTree (built once per
           // transcript); read-state and clicks are handled imperatively above.
+          // A summary in progress for an episode without a transcript is the chained
+          // transcript + summary job, so its transcript is being made too.
+          const transcriptInProgress = isTranscribing
+            || (!hasTranscript && content.summary_status === 'generating');
           let podcastMessage: string | null = null;
-          if (isTranscribing) {
+          if (transcriptInProgress) {
             podcastMessage = 'Transcript is being generated... This may take a minute.';
           } else if (!hasAudio && isGenerating) {
             podcastMessage = 'Audio is being generated...';
           } else if (isAligning) {
             podcastMessage = 'Aligning content with audio...';
           } else if (!hasTranscript) {
-            podcastMessage = 'No transcript available. Transcripts can be generated from the library.';
+            podcastMessage = 'No transcript available.';
           }
+          // The same actions as the menu's "Generate transcript" and "Generate summary"
+          // (which confirms first, then makes the transcript and the summary in one job)
+          // A video needs no audio file: Gemini transcribes it from its YouTube address
+          const showGenerateButtons = !hasTranscript && !transcriptInProgress && (hasAudio || content.type === 'video');
 
           return (
             <div className="tab-read-along-display">
               {podcastMessage ? (
-                <p className="no-content">{podcastMessage}</p>
+                <>
+                  <p className="no-content">{podcastMessage}</p>
+                  {showGenerateButtons && (
+                    <div className="transcript-generate-buttons">
+                      {onRegenerateTranscript && (
+                        <button className="refetch-button" onClick={onRegenerateTranscript}>
+                          <Captions size={16} />
+                          Generate transcript
+                        </button>
+                      )}
+                      {onGenerateSummary && !content.summary && (
+                        <button className="refetch-button" onClick={() => onGenerateSummary(false)}>
+                          <MessageSquareText size={16} />
+                          Generate transcript and summary
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : transcriptTree ? (
                 transcriptTree
               ) : (
@@ -1863,6 +2134,9 @@ export function FullscreenPlayer({
         return (
           <div className="tab-content-display">
             {summaryAudioBanner}
+            {articleTweets.length === 0 && content.summary_status === 'generating' && (
+              <p className="no-content">Summary is being generated...</p>
+            )}
             <div className="summary-thread">
               {articleTweets.map((tweet, i) => (
                 <p key={`a-${i}`} className="summary-tweet">{tweet}</p>
@@ -1976,7 +2250,7 @@ export function FullscreenPlayer({
       case 'queue': {
         const nonManualLabel = libraryContext ? (() => {
           const f = libraryContext.filter;
-          const typeLabel = { all: 'Library', articles: 'Articles', texts: 'Texts', podcasts: 'Podcasts' }[f.typeFilter];
+          const typeLabel = { all: 'Library', articles: 'Articles', texts: 'Texts', podcasts: 'Podcasts', videos: 'Videos' }[f.typeFilter];
           // Short human tags for the captured facet filter (audio is implied for
           // anything playable, so it is skipped to keep the label compact).
           const facetLabels: string[] = [];
@@ -1990,10 +2264,13 @@ export function FullscreenPlayer({
           const facetLabel = facetLabels.length > 0 ? `${facetLabels.join(' ')} ` : '';
           const tagLabel = f.tags.length > 0 ? ` • ${f.tags.map(t => '#' + t).join(' ')}` : '';
           const searchLabel = f.searchQuery.trim() ? ` • “${f.searchQuery.trim()}”` : '';
+          // The whole library needs no "from": just "Up next"
+          if (!facetLabel && f.typeFilter === 'all' && !tagLabel && !searchLabel) return 'Up next';
           return `Up next from ${facetLabel}${typeLabel}${tagLabel}${searchLabel}`;
         })() : 'Up next';
 
-        const isEmpty = manualItems.length === 0 && nonManualItems.length === 0;
+        const isEmpty = manualItems.length === 0 && nonManualItems.length === 0 && previousItems.length === 0;
+        const streamList = showPrevious ? previousItems : nonManualItems;
 
         return (
           <div className="tab-queue-display">
@@ -2036,16 +2313,25 @@ export function FullscreenPlayer({
                   </div>
                 )}
 
-                {manualItems.length > 0 && nonManualItems.length > 0 && (
+                {manualItems.length > 0 && (nonManualItems.length > 0 || previousItems.length > 0) && (
                   <div className="queue-divider" />
                 )}
 
-                {nonManualItems.length > 0 && (
+                {(nonManualItems.length > 0 || previousItems.length > 0) && (
                   <div className="queue-section">
                     <div className="queue-section-header">
                       <h3>
-                        {nonManualLabel} ({nonManualItems.length})
+                        {showPrevious ? 'Previous' : nonManualLabel} ({streamList.length})
                       </h3>
+                      {/* Switches the list to where the previous button goes, most recent
+                          first. Not "History": the player's History tab lists text versions. */}
+                      <button
+                        className={`queue-shuffle-btn ${showPrevious ? 'active' : ''}`}
+                        onClick={() => setShowPrevious(!showPrevious)}
+                        title={showPrevious ? 'Show Up next' : 'Show where previous goes'}
+                      >
+                        <History size={14} /> Previous
+                      </button>
                       <button
                         className={`queue-shuffle-btn ${autoplay ? 'active' : ''}`}
                         onClick={() => setAutoplay(!autoplay)}
@@ -2061,24 +2347,27 @@ export function FullscreenPlayer({
                         <Shuffle size={14} />
                       </button>
                     </div>
-                    {!autoplay && (
+                    {!autoplay && !showPrevious && (
                       <p className="queue-hint">
                         Autoplay is off. These items won't play automatically when the queue ends.
                         Tap the loop icon above to turn it on.
                       </p>
                     )}
+                    {streamList.length === 0 && (
+                      <p className="queue-hint">{showPrevious ? 'Nothing before this item.' : 'Nothing after this item.'}</p>
+                    )}
                     <div className="queue-list">
-                      {nonManualItems.slice(0, 50).map(item => (
+                      {streamList.slice(0, 50).map(item => (
                         <QueueRow
-                          key={`n-${item.id}`}
+                          key={`${showPrevious ? 'p' : 'n'}-${item.id}`}
                           item={item}
                           isCurrent={false}
                           onPlay={() => onPlayQueueItem?.(item)}
                         />
                       ))}
-                      {nonManualItems.length > 50 && (
+                      {streamList.length > 50 && (
                         <p className="queue-hint" style={{ textAlign: 'center' }}>
-                          …and {nonManualItems.length - 50} more
+                          …and {streamList.length - 50} more
                         </p>
                       )}
                     </div>
@@ -2094,8 +2383,101 @@ export function FullscreenPlayer({
     }
   };
 
+  // The timeline row (source switch, times, slider, focus and full-screen buttons), the
+  // same in the normal controls and in focus mode
+  const timelineRow = playingVariant !== null && (
+        <div className="fullscreen-progress-bar">
+          {(() => {
+            // Which audio is loaded, with the tab bar's icon for it: Summary, or Content
+            // for the full audio. With both audios it switches between them for this item
+            // only and keeps playing or paused, like the Summary tab banner's switch.
+            const isSummary = playingVariant === 'summary';
+            const isVideo = content.type === 'video';
+            const SourceIcon = isSummary ? TAB_ICONS.summary : isVideo ? TvMinimalPlay : TAB_ICONS.content;
+            const canSwitch = !!((content.audio_url || isVideo) && content.summary_audio_url && onSelectAudioVariant);
+            const label = isSummary ? 'Summary audio' : isVideo ? 'Video' : 'Full audio';
+            return canSwitch ? (
+              <button
+                className="audio-source-btn"
+                onClick={() => onSelectAudioVariant!(isSummary ? 'original' : 'summary', false)}
+                title={isSummary ? 'Switch to full audio' : 'Switch to summary audio'}
+                aria-label={isSummary ? 'Switch to full audio' : 'Switch to summary audio'}
+              >
+                <SourceIcon size={16} />
+              </button>
+            ) : (
+              <span className="audio-source-btn" title={label} aria-label={label} role="img">
+                <SourceIcon size={16} />
+              </span>
+            );
+          })()}
+          <span className="time">{formatTime(currentTime)}</span>
+          <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
+            <input
+              type="range"
+              min="0"
+              max={duration || 0}
+              value={currentTime}
+              onChange={(e) => onSeek(parseFloat(e.target.value))}
+              className="progress-slider"
+            />
+            {commentsMarkerPosition !== null && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${commentsMarkerPosition}%`,
+                  top: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  width: '3px',
+                  height: '14px',
+                  backgroundColor: '#f97316',
+                  borderRadius: '1px',
+                  pointerEvents: 'none',
+                  zIndex: 10,
+                }}
+                title="Comments section starts here"
+              />
+            )}
+          </div>
+          <span className="time">{formatTime(duration)}</span>
+          {/* Most room first: full screen, cinema, focus. Focus is always last, so its button
+              is in the same place for every item. */}
+          {onVideoFullscreen && (
+            <button
+              type="button"
+              className="timeline-btn"
+              onClick={onVideoFullscreen}
+              title="Full screen"
+              aria-label="Full screen"
+            >
+              <Maximize size={16} />
+            </button>
+          )}
+          {video && (
+            <button
+              type="button"
+              className={`timeline-btn${cinemaOn ? ' active' : ''}`}
+              onClick={toggleCinema}
+              title={cinemaOn ? 'Leave cinema mode' : 'Cinema mode'}
+              aria-label={cinemaOn ? 'Leave cinema mode' : 'Cinema mode'}
+            >
+              <RectangleHorizontal size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`timeline-btn${focusOn ? ' active' : ''}`}
+            onClick={() => setViewMode(focusOn ? 'normal' : 'focus')}
+            title={focusOn ? 'Back to the normal view' : 'Focus mode'}
+            aria-label={focusOn ? 'Back to the normal view' : 'Focus mode'}
+          >
+            {focusOn ? <FoldVertical size={16} /> : <UnfoldVertical size={16} />}
+          </button>
+        </div>
+  );
+
   return (
-    <div className="fullscreen-player" style={{ '--reader-font-scale': fontScale } as React.CSSProperties}>
+    <div className={`fullscreen-player${focusOn ? ' focus' : ''}${cinemaOn ? ' cinema' : ''}`} style={{ '--reader-font-scale': fontScale } as React.CSSProperties}>
       <div className="fullscreen-header">
         <div className="fullscreen-title-area">
           {/* Leading column: the artwork top-aligned with the title, with the
@@ -2113,9 +2495,9 @@ export function FullscreenPlayer({
               />
             )}
             <button
-              onClick={hasAnyAudio(content) ? onMinimize : onClose}
+              onClick={hasPlayableMedia(content) ? onMinimize : onClose}
               className="fullscreen-close-button"
-              title={hasAnyAudio(content) ? 'Minimize' : 'Close'}
+              title={hasPlayableMedia(content) ? 'Minimize' : 'Close'}
             >
               <ArrowLeft size={18} />
             </button>
@@ -2127,13 +2509,13 @@ export function FullscreenPlayer({
                 without audio there is no mini player so it closes. */}
             <h2
               className="fullscreen-title"
-              onClick={hasAnyAudio(content) ? onMinimize : onClose}
+              onClick={hasPlayableMedia(content) ? onMinimize : onClose}
               style={{ cursor: 'pointer' }}
-              title={hasAnyAudio(content) ? 'Minimize' : 'Close'}
+              title={hasPlayableMedia(content) ? 'Minimize' : 'Close'}
             >
               {content.title}
             </h2>
-            {content.type === 'article' && content.url && (
+            {(content.type === 'article' || content.type === 'video') && content.url && (
               <p className="fullscreen-source-link">
                 <a href={displayUrl(content.url)} target="_blank" rel="noopener noreferrer">
                   {getDomainFromUrl(displayUrl(content.url))}
@@ -2169,8 +2551,11 @@ export function FullscreenPlayer({
                       {(content.karma !== undefined && content.karma !== null) && (
                         <> &bull; <ArrowUp size={12} style={{ verticalAlign: '-1px' }} /> {content.karma}</>
                       )}
-                      {totalCommentCount > 0 && (
-                        <> &bull; <MessageCircle size={12} style={{ verticalAlign: '-1px' }} /> {totalCommentCount}</>
+                      {content.view_count !== undefined && content.view_count !== null && (
+                        <> &bull; <Eye size={12} style={{ verticalAlign: '-1px' }} /> {compactCount(content.view_count)}</>
+                      )}
+                      {headerCommentCount > 0 && (
+                        <> &bull; <MessageCircle size={12} style={{ verticalAlign: '-1px' }} /> {headerCommentCount}</>
                       )}
                     </span>
                     {inlineChip}
@@ -2213,6 +2598,18 @@ export function FullscreenPlayer({
                 </>
               );
             })()}
+            {/* Running jobs with their progress bar, and failures with Retry, the same
+                lines a library card shows. App.tsx keeps `content` live while a job runs. */}
+            <GenerationStatus
+              item={content}
+              onCancelGeneration={() => onCancelGeneration?.()}
+              onGenerateAudio={(regenerate) => onGenerateAudio?.(regenerate)}
+              onRegenerateTranscript={() => onRegenerateTranscript?.()}
+              onRefetch={() => onRefetch?.()}
+              onGenerateSummary={(regenerate) => onGenerateSummary?.(regenerate)}
+              onGenerateSummaryAudio={() => onGenerateSummaryAudio?.()}
+              onDismissError={(kind) => onDismissError?.(kind)}
+            />
           </div>
         </div>
         <div className="fullscreen-header-buttons">
@@ -2233,7 +2630,7 @@ export function FullscreenPlayer({
             onClick={handleArchiveClick}
             className="header-button"
             title={content.is_archived ? 'Unarchive' : 'Archive'}
-            style={content.is_archived ? { color: '#60a5fa' } : undefined}
+            style={content.is_archived ? { color: 'var(--accent-text)' } : undefined}
           >
             {content.is_archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
           </button>
@@ -2274,7 +2671,7 @@ export function FullscreenPlayer({
                 {/* Summary options (independent of audio, both can be generated at once).
                     Podcasts summarize their transcript; App.tsx confirms + chains Whisper
                     first when no transcript exists yet. */}
-                {(content.type === 'article' || content.type === 'text' || content.type === 'podcast_episode') && (
+                {(content.type === 'article' || content.type === 'text' || content.type === 'podcast_episode' || content.type === 'video') && (
                   <>
                     {onGenerateSummary && content.summary_status === 'generating' && (
                       <button disabled>
@@ -2322,13 +2719,13 @@ export function FullscreenPlayer({
                     Regenerate transcript
                   </button>
                 )}
-                {content.type === 'podcast_episode' && onRegenerateTranscript && (
+                {(content.type === 'podcast_episode' || content.type === 'video') && onRegenerateTranscript && (
                   <button onClick={() => { setShowDropdown(false); onRegenerateTranscript(); }}>
                     <Captions size={14} style={{ marginRight: 6, verticalAlign: '-2px' }} />
                     {content.transcript ? 'Regenerate' : 'Generate'} transcript
                   </button>
                 )}
-                {content.type === 'article' && content.url && (
+                {(content.type === 'article' || content.type === 'video') && content.url && (
                   <button onClick={() => { setShowDropdown(false); if (onRefetch) onRefetch(); }}>
                     <RefreshCw size={14} style={{ marginRight: 6, verticalAlign: '-2px' }} />
                     Refetch from web
@@ -2367,6 +2764,36 @@ export function FullscreenPlayer({
         </div>
       </div>
 
+      {/* A video that plays only on YouTube (embed_blocked) gets no player, only this note */}
+      {!video && content.type === 'video' && content.embed_blocked && (
+        <div className="fullscreen-video-area">
+          <p className="video-error">
+            {content.embed_blocked === 'age_restricted'
+              ? 'This video is age restricted, so it plays only on YouTube.'
+              : 'The owner does not allow this video to play outside YouTube.'}{' '}
+            {content.url && (
+              <a href={content.url} target="_blank" rel="noopener noreferrer">Open on YouTube</a>
+            )}
+          </p>
+        </div>
+      )}
+
+      {/* A video item's YouTube player. It stays put while the tabs below scroll, and
+          nothing may cover it (YouTube's embed rules), so a playback error shows under it. */}
+      {video && (
+        <div className="fullscreen-video-area">
+          {video}
+          {videoError && (
+            <p className="video-error">
+              {videoError}{' '}
+              {content.url && (
+                <a href={content.url} target="_blank" rel="noopener noreferrer">Open on YouTube</a>
+              )}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Tabs with autoscroll toggle. Only the tab list scrolls horizontally on
           narrow screens, the autoscroll toggle stays pinned outside the scroll area. */}
       <div className="fullscreen-tabs">
@@ -2382,7 +2809,6 @@ export function FullscreenPlayer({
               >
                 <Icon size={16} />
                 <span>{TAB_LABELS[tab]}</span>
-                {tab === 'comments' && totalCommentCount > 0 && <span>({totalCommentCount})</span>}
               </button>
             );
           })}
@@ -2399,6 +2825,19 @@ export function FullscreenPlayer({
             <span className="tab-label">Auto-scroll</span>
           </button>
         )}
+        {/* Video items: hide the video box to give the tabs room (pauses it), or show it
+            again. Play also shows it. Kept out of the video box, since nothing may be
+            drawn over YouTube's player. */}
+        {onToggleVideo && (
+          <button
+            className="autoscroll-toggle"
+            onClick={onToggleVideo}
+            title={videoHidden ? 'Show the video' : 'Hide the video (pauses it)'}
+          >
+            {videoHidden ? <PanelTopOpen size={14} /> : <PanelTopClose size={14} />}
+            <span className="tab-label">{videoHidden ? 'Show video' : 'Hide video'}</span>
+          </button>
+        )}
       </div>
 
       {/* Tab Content Area */}
@@ -2408,45 +2847,77 @@ export function FullscreenPlayer({
 
       {/* Player Controls. Without audio there is no timeline, no play/seek, and no
           speed/sleep: the row reduces to previous track, display settings, next track. */}
-      <div className="fullscreen-player-controls">
-        {playingVariant !== null && (
-        <div className="fullscreen-progress-bar">
-          <span className="time">{formatTime(currentTime)}</span>
-          <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
-            <input
-              type="range"
-              min="0"
-              max={duration || 0}
-              value={currentTime}
-              onChange={(e) => onSeek(parseFloat(e.target.value))}
-              className="progress-slider"
-            />
-            {commentsMarkerPosition !== null && (
-              <div
-                style={{
-                  position: 'absolute',
-                  left: `${commentsMarkerPosition}%`,
-                  top: '50%',
-                  transform: 'translate(-50%, -50%)',
-                  width: '3px',
-                  height: '14px',
-                  backgroundColor: '#f97316',
-                  borderRadius: '1px',
-                  pointerEvents: 'none',
-                  zIndex: 10,
-                }}
-                title="Comments section starts here"
-              />
-            )}
+      {focusOn ? (
+        <div className="fullscreen-player-controls focus-controls">
+          {timelineRow}
+          {resumeTargetTime > 0 && (
+            <button className="resume-chip" onClick={() => onSeek(resumeTargetTime)}>
+              Resume at {formatTime(resumeTargetTime)}
+            </button>
+          )}
+          <div className="controls-align-wrap">
+            <div className={`controls-cluster align-${controlsAlign}`}>
+              {/* The normal player's order, then speed: previous, back, play, forward, next,
+                  speed, the same wherever the buttons sit. On a narrow screen previous goes
+                  first, then next (App.css). */}
+              <div className="focus-row">
+                <button
+                  onClick={() => onSkipPrevTrack?.(isPlaying)}
+                  title="Previous track"
+                  className="track-skip-btn focus-prev"
+                  disabled={!hasPrevTrack}
+                >
+                  <SkipBack size={20} />
+                </button>
+                <button onClick={onSkipBackward} title="Seek backward 15 seconds" className="seek-btn">
+                  <RotateCcw className="seek-icon" />
+                  <span className="seek-label">15</span>
+                </button>
+                <button onClick={onPlayPause} className="play-pause-btn compact" title={isPlaying ? 'Pause' : 'Play'}>
+                  {isPlaying ? <Pause size={28} /> : <Play size={28} />}
+                </button>
+                <button onClick={onSkipForward} title="Seek forward 15 seconds" className="seek-btn">
+                  <RotateCw className="seek-icon" />
+                  <span className="seek-label">15</span>
+                </button>
+                <button
+                  onClick={() => onSkipNextTrack?.(isPlaying)}
+                  title="Next track"
+                  className="track-skip-btn focus-next"
+                  disabled={!hasNextTrack}
+                >
+                  <SkipForward size={20} />
+                </button>
+                <button {...speedButton} className="option-toggle speed-toggle compact" title="Speed (hold for 2x)">
+                  <Gauge size={18} />
+                  <span>{playbackSpeed}x</span>
+                </button>
+              </div>
+            </div>
+            {alignArrows}
           </div>
-          <span className="time">{formatTime(duration)}</span>
         </div>
-        )}
+      ) : (
+      <div className="fullscreen-player-controls">
+        {timelineRow}
 
+        <div className="controls-align-wrap">
+        <div className={`controls-cluster align-${controlsAlign}`}>
         {playingVariant !== null && (
         <div className="fullscreen-playback-controls">
+          {/* Shuffle and autoplay, the same toggles as in the Queue tab, only where the seven
+              buttons fit (App.css) */}
           <button
-            onClick={() => onSkipPrevTrack?.()}
+            onClick={() => setShuffleNonManual(!shuffleNonManual, content.id)}
+            title={shuffleNonManual ? 'Shuffle on' : 'Shuffle off'}
+            aria-pressed={shuffleNonManual}
+            className={`track-mode-btn${shuffleNonManual ? ' active' : ''}`}
+          >
+            <Shuffle size={20} />
+          </button>
+
+          <button
+            onClick={() => onSkipPrevTrack?.(isPlaying)}
             title="Previous track"
             className="track-skip-btn"
             disabled={!hasPrevTrack}
@@ -2469,18 +2940,23 @@ export function FullscreenPlayer({
           </button>
 
           <button
-            onClick={() => onSkipNextTrack?.()}
+            onClick={() => onSkipNextTrack?.(isPlaying)}
             title="Next track"
             className="track-skip-btn"
             disabled={!hasNextTrack}
           >
             <SkipForward size={22} />
           </button>
-        </div>
-        )}
 
-        {content.generation_status === 'failed' && content.generation_error && (
-          <div className="player-error-banner">{content.generation_error}</div>
+          <button
+            onClick={() => setAutoplay(!autoplay)}
+            title={autoplay ? 'Autoplay on. Will continue into library items after queue ends' : 'Autoplay off. Stops after queue ends'}
+            aria-pressed={autoplay}
+            className={`track-mode-btn${autoplay ? ' active' : ''}`}
+          >
+            <Repeat size={20} />
+          </button>
+        </div>
         )}
 
         {resumeTargetTime > 0 && (
@@ -2491,14 +2967,14 @@ export function FullscreenPlayer({
 
         <div className="fullscreen-player-options">
           {playingVariant !== null ? (
-            <button onClick={onToggleSpeed} className="option-toggle">
+            <button {...speedButton} className="option-toggle speed-toggle" title="Speed (hold for 2x)">
               <Gauge size={20} />
               <span>{playbackSpeed}x</span>
             </button>
           ) : (
             // No audio: previous and next flank the display button in this single row.
             <button
-              onClick={() => onSkipPrevTrack?.()}
+              onClick={() => onSkipPrevTrack?.(isPlaying)}
               title="Previous track"
               className="track-skip-btn"
               disabled={!hasPrevTrack}
@@ -2604,7 +3080,7 @@ export function FullscreenPlayer({
             </div>
           ) : (
             <button
-              onClick={() => onSkipNextTrack?.()}
+              onClick={() => onSkipNextTrack?.(isPlaying)}
               title="Next track"
               className="track-skip-btn"
               disabled={!hasNextTrack}
@@ -2613,7 +3089,11 @@ export function FullscreenPlayer({
             </button>
           )}
         </div>
+        </div>
+        {alignArrows}
+        </div>
       </div>
+      )}
     </div>
   );
 }
