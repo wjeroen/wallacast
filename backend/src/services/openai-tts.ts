@@ -17,6 +17,7 @@ import { resolveCustomPrompt } from './prompt-resolver.js';
 import { settingsNarrateComments } from './auto-audio.js';
 import { logMemory } from './memory-log.js';
 import { cutText, wholeEnd } from './text-cut.js';
+import { isXPostHtml } from './x-post.js';
 
 // Default scriptwriter prompts (user-editable via Settings -> prompt-registry.ts). The main prompt
 // turns article HTML into a TTS script; the retry addendum is appended when the first pass drops
@@ -299,6 +300,7 @@ export interface NarrationIntroSource {
   karma?: number | null;
   url?: string | null;
   podcast_show_name?: string | null;
+  html_content?: string | null;
 }
 
 // The spoken header an audio opens with. Both the full audio and the summary audio
@@ -333,7 +335,8 @@ export function buildNarrationIntro(content: NarrationIntroSource, mode: 'full' 
     return podcastIntro + '\n\n';
   }
 
-  let intro = mode === 'summary' ? `Summary of ${content.title}. ` : `Title: ${content.title}. `;
+  // An X post's title is only its first words, which the narration reads next anyway
+  let intro = mode === 'summary' ? `Summary of ${content.title}. ` : isXPostHtml(content.html_content) ? '' : `Title: ${content.title}. `;
   if (author) intro += `Written by ${author}. `;
   if (content.published_at) intro += `Published on ${formatDateForNarration(content.published_at)}. `;
   if (content.karma !== undefined && content.karma !== null) {
@@ -384,7 +387,8 @@ function htmlToNarrationText(html: string): string {
     const doc = dom.window.document;
 
     // Remove scripts, styles, and other non-content elements
-    const unwanted = doc.querySelectorAll('script, style, noscript, iframe');
+    // An X post's author row and its time and views line: the intro already says who and when
+    const unwanted = doc.querySelectorAll('script, style, noscript, iframe, .x-post-author, .x-post-meta');
     unwanted.forEach(el => el.remove());
 
     // Handle links: Replace with anchor text + domain name
@@ -755,7 +759,8 @@ async function scriptArticleForListening(userId: number, htmlContent: string, op
     const dom = new JSDOM(htmlContent);
     const doc = dom.window.document;
 
-    const junkSelectors = 'script, style, noscript, iframe, svg, path, input[type="hidden"], meta, link';
+    // Also an X post's author row and its time and views line: the intro says who and when
+    const junkSelectors = 'script, style, noscript, iframe, svg, path, input[type="hidden"], meta, link, .x-post-author, .x-post-meta';
     doc.querySelectorAll(junkSelectors).forEach(el => el.remove());
 
     // Use the cleaner HTML which retains structure but drops junk

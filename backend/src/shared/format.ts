@@ -263,6 +263,13 @@ export function youtubeWatchUrl(videoId: string): string {
   return `https://www.youtube.com/watch?v=${videoId}`;
 }
 
+// An X post that the server read into the shape of an article (backend x-post.ts): its author
+// row marks it. Its title is only the post's first words, so the post view leaves it out, as the
+// narration and the read-along do. Same check as the backend's isXPostHtml.
+export function isXPostHtml(html: string | null | undefined): boolean {
+  return /class="x-post-author"/.test(html || '');
+}
+
 // Whether an item has word timestamps (a transcript the player can read along with). A full
 // item (GET /api/content/:id) carries the timestamps themselves, a list item only
 // has_word_timings, so the timestamps decide whenever they were loaded.

@@ -127,7 +127,7 @@ Both are logged, and Undo in Settings unsubscribes from a feed the token added, 
 
 All five are off for a new token.
 
-- `POST /api/content/:id/refetch` reads an article (or a YouTube video's details) from the web again, as the app's "Refetch from web" does. It counts as one item and answers `{ message }`, or `409` while the item is still being processed. The summary is not renewed by it.
+- `POST /api/content/:id/refetch` reads an article (or a YouTube video's details) from the web again, as the app's "Refetch from web" does. It counts as one item and answers `{ message }`, or `409` while the item is still being processed. The summary is not renewed by it. The title stays, except an X post still titled "Name (@handle) on X", which takes its first words.
 - `POST /api/content/:id/generate-audio` with `{ "regenerate": true }` to replace existing audio (`exclude_comments` leaves the comments out).
 - `POST /api/content/:id/generate-summary` (`{ "regenerate": true }` to replace one). A podcast episode or video needs its transcript first: add `"generate_transcript": true` (needs `generate_transcript`). Add `"generate_audio": true` for its summary audio too (needs `generate_summary_audio`). The app's own automatic settings never add anything to a token's request.
 - `POST /api/content/:id/generate-summary-audio` reads an existing summary aloud.

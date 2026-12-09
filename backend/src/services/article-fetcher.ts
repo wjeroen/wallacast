@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch } from './url-guard.js';
 import { markdownToHtml, setHtmlParser } from '../shared/markdown.js';
 import { renewingHtmlParser } from './html-parser.js';
+import { isXPostUrl, xPostContent, xArticleTitle } from './x-post.js';
 
 // --- EA Forum domain handling ---
 // The EA Forum runs a bot-friendly mirror at forum-bots.effectivealtruism.org. We rewrite
@@ -2391,9 +2392,16 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     // A Substack note brings its own text, author and date (see substackNote).
     const note = isSubstack ? substackNote(html, doc, url) : null;
 
+    // An X post brings its own text, author, date and title, in the shape of an article (see
+    // x-post.ts). An X Article goes the normal way, under its own title.
+    const xPost = !note && isXPostUrl(url) ? xPostContent(doc, url) : null;
+    const xTitle = xPost?.title || (isXPostUrl(url) ? xArticleTitle(doc) : '');
+    if (xPost) console.log(`[Fetcher] X post read as an article: "${xPost.title || ''}" by ${xPost.author || '?'}`);
+
     // Extract metadata from meta tags
     const title =
       note?.title ||
+      xTitle ||
       doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
       doc.querySelector('title')?.textContent ||
       'Untitled';
@@ -2427,9 +2435,11 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
 
     // A note page's meta author is "Substack" itself
     if (note?.author) author = note.author;
+    if (xPost?.author) author = xPost.author;
 
     let publishedDate =
       note?.publishedDate ||
+      xPost?.publishedDate ||
       doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content') || undefined;
 
     // An archive.is copy's meta date is the moment of archiving. Prefer the date the archived
@@ -2455,6 +2465,8 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     // Substack-specific selectors (more precise). Works on custom domains too.
     if (note) {
       contentEl = note.content;
+    } else if (xPost) {
+      contentEl = xPost.content;
     } else if (isSubstack) {
       console.log('[Fetcher] Using Substack-specific content selectors');
       contentEl = doc.querySelector('.available-content .body.markup') ||
@@ -2650,7 +2662,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
       // sections). Not on a Substack note, whose og:description is the note itself, so a note of
       // one paragraph would lose all its text.
       const ogDescription = doc.querySelector('meta[property="og:description"]')?.getAttribute('content');
-      if (ogDescription && !note) {
+      if (ogDescription && !note && !xPost) {
         const normalizeText = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase();
         const normalizedDesc = normalizeText(ogDescription);
         // Search all paragraphs. The dek might be anywhere in the lede wrapper.
@@ -2804,7 +2816,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     // Safety net: the JSON-LD articleBody replaces a story that missed most of it, or a whole
     // <body> (menus and trending lists around the story). euronews, CNN and Business Standard
     // carry the full text there (the AI Radio's site notes, 2026-11).
-    if (!note && !isSubstack && jsonLdBody) {
+    if (!note && !xPost && !isSubstack && jsonLdBody) {
       const bodyChars = jsonLdBody.replace(/\s+/g, '').length;
       const storyChars = nonLinkTextChars(contentEl);
       if (bodyChars >= MIN_JSON_LD_BODY_CHARS && (wholeBody || storyChars < bodyChars * 0.5)) {
@@ -2816,7 +2828,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     const cleanedHtml = contentEl.innerHTML;
     const textContent = contentEl.textContent || '';
     const finalStoryChars = nonLinkTextChars(contentEl);
-    if (!note && finalStoryChars < MIN_STORY_TEXT_CHARS) {
+    if (!note && !xPost && finalStoryChars < MIN_STORY_TEXT_CHARS) {
       console.log(`[Fetcher] ⚠ Only ${finalStoryChars} characters of story text, the page may not have been read fully`);
     }
 
@@ -2855,7 +2867,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
       comments,
       comment_source,
       comment_count_total,
-      short_text_chars: !note && finalStoryChars < MIN_STORY_TEXT_CHARS ? finalStoryChars : undefined,
+      short_text_chars: !note && !xPost && finalStoryChars < MIN_STORY_TEXT_CHARS ? finalStoryChars : undefined,
     };
 
   } catch (error) {

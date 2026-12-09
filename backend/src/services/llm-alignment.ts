@@ -22,6 +22,7 @@ import { query } from '../database/db.js';
 import { resolveCustomPrompt } from './prompt-resolver.js';
 import { isEAForumUrl } from './article-fetcher.js';
 import { cutText } from './text-cut.js';
+import { isXPostHtml } from './x-post.js';
 
 // Default read-along alignment rules/examples block (user-editable via Settings -> prompt-registry.ts).
 // This is the stable instruction portion of the alignment prompt; the element list and transcript are
@@ -268,8 +269,9 @@ export function extractContentElements(
   const elements: ContentElement[] = [];
 
   // Add metadata elements (these ARE spoken in the audio, kept as separate
-  // elements so they display individually in the read-along tab)
-  if (title) {
+  // elements so they display individually in the read-along tab). An X post's title is
+  // only its first words, so its narration and read-along leave it out (see x-post.ts).
+  if (title && !isXPostHtml(htmlContent)) {
     elements.push({
       type: 'title',
       html: `<h2>${escapeHtml(title)}</h2>`,
@@ -485,6 +487,10 @@ export function extractContentElements(
           text: `The following was written by ${modelName}: ${text}`,
         });
       }
+    } else if (elements.length > 0 && ((el as Element).classList?.contains('x-post-author') || (el as Element).classList?.contains('x-post-meta'))) {
+      // An X post's author row and its line with the time and views are not narrated
+      // (openai-tts.ts leaves them out), so they share the highlight of the block before them
+      elements[elements.length - 1].html += `\n${(el as Element).outerHTML}`;
     } else {
       // p, div, etc.
       const embeddedImg = el.querySelector('img');
