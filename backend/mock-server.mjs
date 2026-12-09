@@ -312,6 +312,31 @@ app.patch('/api/content/:id', (req, res) => {
   res.json(item);
 });
 
+// Highlights, like POST /api/content/:id/marks in routes/content.ts, with the same rules
+// (src/shared/highlights.ts, loaded as TypeScript: `npm run mock` passes --experimental-strip-types)
+app.post('/api/content/:id/marks', async (req, res) => {
+  const item = db.content.find(c => c.id === Number(req.params.id));
+  if (!item) return res.status(404).json({ error: 'not found' });
+  const hl = await import('./src/shared/highlights.ts');
+  const marked = req.body.marked === true;
+  if (req.body.range !== undefined || req.body.at !== undefined) {
+    const ranges = hl.cleanRanges(item.highlights);
+    const next = marked ? hl.withRange(ranges, hl.cleanRanges([req.body.range])[0]) : hl.withoutRangeAt(ranges, Number(req.body.at));
+    item.highlights = next.length ? next : null;
+    saveData();
+    return res.json({ highlights: next });
+  }
+  const { JSDOM } = await import('jsdom');
+  const root = new JSDOM('<!DOCTYPE html><body><div></div></body>').window.document.body.firstElementChild;
+  root.innerHTML = item.html_content || '';
+  const changed = hl.applyMarks(root, hl.cleanRefs(req.body.blocks), marked);
+  if (changed) {
+    item.html_content = root.innerHTML;
+    saveData();
+  }
+  res.json({ html_content: item.html_content, changed });
+});
+
 app.delete('/api/content/:id', (req, res) => {
   db.content = db.content.filter(c => c.id !== Number(req.params.id));
   saveData();

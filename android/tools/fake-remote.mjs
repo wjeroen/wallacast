@@ -23,10 +23,15 @@ const items = [
 ];
 
 let index = 0;
-const player = { playing: true, position: 94, speed: 1.25, shuffle: false, archived: new Set(), starred: new Set() };
+const player = { playing: true, position: 94, speed: 1.25, shuffle: false, archived: new Set(), starred: new Set(), marked: new Set() };
 let playingSince = Date.now();
 let stateAt = Date.now();
 let snapshot = null;
+
+// The part playing now, for the bookmark: made-up parts of 20 seconds each
+function partKey() {
+  return `${items[index].item_id}:${Math.floor(livePosition() / 20)}`;
+}
 
 function livePosition() {
   const pos = player.position + (player.playing ? ((Date.now() - playingSince) / 1000) * player.speed : 0);
@@ -48,6 +53,8 @@ function report() {
     shuffle: player.shuffle,
     is_archived: player.archived.has(item.item_id),
     is_starred: player.starred.has(item.item_id),
+    is_marked: player.marked.has(partKey()),
+    can_mark: true,
     has_next: true,
     has_previous: true,
     hidden: false,
@@ -85,6 +92,8 @@ function run(command) {
     case 'unarchive': player.archived.delete(id); break;
     case 'star': player.starred.add(id); break;
     case 'unstar': player.starred.delete(id); break;
+    case 'mark': player.marked.add(partKey()); break;
+    case 'unmark': player.marked.delete(partKey()); break;
   }
   report();
 }

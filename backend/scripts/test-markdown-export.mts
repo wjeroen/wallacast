@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '..', '..');
 
 // ---- 1. the shared copies are byte-identical to the frontend originals ------------------
-const SHARED_FILES = ['markdown.ts', 'format.ts', 'tags.ts', 'types.ts', 'turndown-plugin-gfm.d.ts'];
+const SHARED_FILES = ['markdown.ts', 'format.ts', 'tags.ts', 'types.ts', 'highlights.ts', 'turndown-plugin-gfm.d.ts'];
 for (const f of SHARED_FILES) {
   const original = readFileSync(path.join(repo, 'frontend', 'src', f), 'utf8').replace(/\r\n/g, '\n');
   const copy = readFileSync(path.join(repo, 'backend', 'src', 'shared', f), 'utf8').replace(/\r\n/g, '\n');

@@ -24,7 +24,11 @@ WANTED = {
     'archive': ('ic_archive', False),
     'archive-restore': ('ic_archive_restore', False),
     'star': ('ic_star', False),
+    'bookmark': ('ic_bookmark', False),
 }
+# These also get a filled copy, named ic_<name>_filled: the star of a starred item and the
+# bookmark of a marked part are filled, as in the app
+FILLED_TOO = ('star', 'bookmark')
 
 
 def num(v):
@@ -94,10 +98,10 @@ def main():
             paths = list(shapes(f.read()))
         with open(os.path.join(out, drawable + '.xml'), 'w', encoding='utf-8') as f:
             f.write(vector(paths, fill))
-        if name == 'star':
-            with open(os.path.join(out, 'ic_star_filled.xml'), 'w', encoding='utf-8') as f:
+        if name in FILLED_TOO:
+            with open(os.path.join(out, drawable + '_filled.xml'), 'w', encoding='utf-8') as f:
                 f.write(vector(paths, True))
-    print('wrote', len(WANTED) + 1, 'icons to', out)
+    print('wrote', len(WANTED) + len(FILLED_TOO), 'icons to', out)
 
 
 if __name__ == '__main__':

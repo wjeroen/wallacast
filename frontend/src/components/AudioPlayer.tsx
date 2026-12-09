@@ -11,6 +11,8 @@ import { useQueueStore } from '../store/queueStore';
 import { useContentStore } from '../store/contentStore';
 import { setRemoteHandlers, remoteStateChanged, askPlayerLinkToPlay } from '../remote';
 import { rememberPosition } from '../session-positions';
+import { canMarkItem, markTargetAt, predictBlocks, predictToggle, saveBlocks, saveToggle, type MarkTarget } from '../marking';
+import type { BlockRef } from '../highlights';
 
 function getStoredSpeed(): number {
   try {
@@ -1501,6 +1503,48 @@ export function AudioPlayer({
     return -1;
   }, [currentTime, content, duration, transcriptWordStarts, parsedTTSChunks, effectiveVariant]);
 
+  // Highlights (marking.ts): the timeline's bookmark button and the watch's mark the part
+  // playing now. Not while the summary audio plays: its clock means nothing to the text.
+  const markable = !!content && canMarkItem(content, parsedTranscriptWords);
+  const markTarget = markable && effectiveVariant !== 'summary'
+    ? markTargetAt(content!, currentTime, parsedTranscriptWords, activeWordIndex)
+    : null;
+  const canMarkNow = !!markTarget;
+  const markedNow = !!markTarget?.marked;
+  const latestContentRef = useRef(content);
+  latestContentRef.current = content;
+  const markBusyRef = useRef(false);
+  // The change shows at once (predicted here), then the server's answer replaces it. A failed
+  // save puts the item back as it was. The item may have changed meanwhile: only the same
+  // item takes the answer.
+  const saveMarkChange = async (predicted: Partial<ContentItem>, save: (item: ContentItem) => Promise<Partial<ContentItem>>) => {
+    const item = latestContentRef.current;
+    if (!item || markBusyRef.current) return;
+    markBusyRef.current = true;
+    onContentUpdated?.({ ...item, ...predicted });
+    try {
+      const fields = await save(item);
+      const now = latestContentRef.current;
+      if (now && now.id === item.id) onContentUpdated?.({ ...now, ...fields });
+    } catch (error) {
+      console.error('[Marks] Saving the mark failed:', error);
+      const now = latestContentRef.current;
+      if (now && now.id === item.id) onContentUpdated?.({ ...now, html_content: item.html_content, highlights: item.highlights });
+    } finally {
+      markBusyRef.current = false;
+    }
+  };
+  const toggleMark = (target: MarkTarget | null) => {
+    const item = latestContentRef.current;
+    if (!target || !item) return Promise.resolve();
+    return saveMarkChange(predictToggle(item, target), (it) => saveToggle(it, target));
+  };
+  const setBlockMarks = (refs: BlockRef[], marked: boolean) => {
+    const item = latestContentRef.current;
+    if (!item) return;
+    void saveMarkChange(predictBlocks(item, refs, marked), (it) => saveBlocks(it, refs, marked));
+  };
+
   const handleTranscriptClick = (wordIndex: number) => {
     if (!content) return;
 
@@ -1801,6 +1845,14 @@ export function AudioPlayer({
           } catch { /* the star itself went through */ }
           break;
         }
+        case 'mark':
+        case 'unmark': {
+          // The part playing now, so only while the item the watch showed still plays
+          if (command.item_id && command.item_id !== content.id) break;
+          if (!markTarget || markTarget.marked === (command.action === 'mark')) break;
+          await toggleMark(markTarget);
+          break;
+        }
       }
     },
     state: () => content ? {
@@ -1820,6 +1872,8 @@ export function AudioPlayer({
       shuffle: shuffleOn,
       is_archived: !!content.is_archived,
       is_starred: !!content.is_starred,
+      is_marked: markedNow,
+      can_mark: canMarkNow,
       has_next: hasNextTrack,
       has_previous: hasPrevTrack,
     } : null,
@@ -1830,7 +1884,7 @@ export function AudioPlayer({
   }, []);
   useEffect(() => {
     remoteStateChanged();
-  }, [content?.id, content?.is_archived, content?.is_starred, isPlaying, playbackSpeed, shuffleOn, hasNextTrack, hasPrevTrack, effectiveVariant]);
+  }, [content?.id, content?.is_archived, content?.is_starred, isPlaying, playbackSpeed, shuffleOn, hasNextTrack, hasPrevTrack, effectiveVariant, canMarkNow, markedNow]);
   // The position, while playing (the watch moves its clock on in between)
   useEffect(() => {
     if (!isPlaying) return;
@@ -1904,6 +1958,9 @@ export function AudioPlayer({
           onMinimize={handleMinimize}
           onClose={onClose}
           onTranscriptWordClick={handleTranscriptClick}
+          markButton={markable ? { marked: markedNow, enabled: canMarkNow } : null}
+          onToggleMark={() => { void toggleMark(markTarget); }}
+          onSetBlockMarks={setBlockMarks}
           onRefetch={onRefetch}
           onGenerateAudio={onGenerateAudio}
           onRemoveAudio={onRemoveAudio}

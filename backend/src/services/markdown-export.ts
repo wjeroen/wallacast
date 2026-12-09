@@ -65,7 +65,7 @@ export async function loadCopyContentOptions(userId: number): Promise<CopyConten
  */
 export const MARKDOWN_ITEM_COLUMNS =
   'id, type, title, url, content, html_content, author, description, audio_url, transcript, ' +
-  'transcript_words, duration, podcast_id, podcast_show_name, published_at, is_starred, ' +
+  'transcript_words, highlights, duration, podcast_id, podcast_show_name, published_at, is_starred, ' +
   'is_archived, tags, created_at, updated_at, karma, comments, summary, comment_summary, ' +
   'summary_status, summary_audio_url, COALESCE(comment_count_total, 0) AS comment_count';
 

@@ -4564,6 +4564,26 @@ img.x-post-avatar,
   border-left-color: var(--accent-text);
 }
 
+/* Highlights (highlights.ts): a marked paragraph, or a marked stretch of a podcast's or
+   video's transcript. A solid pale yellow, not a see-through one, so it looks the same inside
+   the blue block being read. */
+.fullscreen-tab-content mark,
+.read-along-text .transcript-word.marked {
+  background: #f6edc4;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+/* The browser's own <mark> style makes the text black. A transcript word keeps the color of
+   the read state. */
+.fullscreen-tab-content mark {
+  color: inherit;
+}
+[data-theme="dark"] .fullscreen-tab-content mark,
+[data-theme="dark"] .read-along-text .transcript-word.marked {
+  background: #3a3826;
+}
+
 /* Autoscroll toggle in tabs bar */
 
 .autoscroll-toggle {
@@ -4963,6 +4983,16 @@ img.x-post-avatar,
 /* Cinema or focus mode is on (focus also while cinema is on) */
 .fullscreen-progress-bar .timeline-btn.active {
   color: var(--accent-text);
+}
+
+/* The bookmark button: yellow and filled while the part playing now is marked, like the star.
+   Dimmed while nothing can be marked (the title, the byline or a comment plays). */
+.fullscreen-progress-bar .timeline-btn.mark-btn.marked {
+  color: #fbbf24;
+}
+.fullscreen-progress-bar .timeline-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Hold the speed button for 2x: no text selection or browser gesture may take the press.

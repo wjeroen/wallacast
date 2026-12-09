@@ -31,6 +31,8 @@ import { shapeTokenAdd, tokenBulk, lookupFeedItem, parseHttpUrl, parsePositiveIn
 import { autoAudioSkipReason } from '../services/auto-audio.js';
 import { LIST_TEXT_CHARS } from '../config/processing.js';
 import { resolveGeneration, reserveMinutes, reserveItem, logChanges, textMinutes, summaryMinutes, episodeSummaryMinutes, commentChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
+import { carryMarks, setHtmlMarks } from '../services/highlights.js';
+import { cleanRefs, cleanRanges, withRange, withoutRangeAt } from '../shared/highlights.js';
 import { MARKDOWN_ITEM_COLUMNS, loadCopyContentOptions, renderItemMarkdown, shortDescription, markdownFileName, uniqueFileName } from '../services/markdown-export.js';
 
 const router = express.Router();
@@ -794,7 +796,7 @@ router.get('/fetch-progress/:id', (req, res) => {
 router.get('/:id', async (req, res) => {
   try {
     const result = await query(
-      `SELECT id, type, title, url, content, html_content, author, description, preview_picture, audio_url, transcript, duration, file_size, podcast_id, podcast_show_name, episode_number, published_at, is_starred, is_archived, tags, playback_position, playback_speed, last_played_at, created_at, updated_at, generation_status, generation_progress, generation_error, current_operation, tts_chunks, transcript_words, content_alignment, karma, agree_votes, disagree_votes, comments, content_source, comment_source, audio_generated_at, content_fetched_at, summary, comment_summary, summary_status, summary_generated_at, summary_error, summary_audio_url, summary_audio_duration, summary_audio_status, summary_audio_error, summary_audio_generated_at, summary_playback_position, heard_at, summary_heard_at, COALESCE(comment_count_total, 0) AS comment_count, view_count::float8 AS view_count, embed_blocked, loudness_lufs, (SELECT COUNT(*)::int FROM content_versions v WHERE v.content_item_id = content_items.id) AS versions_count FROM content_items WHERE id = $1 AND user_id = $2`,
+      `SELECT id, type, title, url, content, html_content, author, description, preview_picture, audio_url, transcript, duration, file_size, podcast_id, podcast_show_name, episode_number, published_at, is_starred, is_archived, tags, playback_position, playback_speed, last_played_at, created_at, updated_at, generation_status, generation_progress, generation_error, current_operation, tts_chunks, transcript_words, highlights, content_alignment, karma, agree_votes, disagree_votes, comments, content_source, comment_source, audio_generated_at, content_fetched_at, summary, comment_summary, summary_status, summary_generated_at, summary_error, summary_audio_url, summary_audio_duration, summary_audio_status, summary_audio_error, summary_audio_generated_at, summary_playback_position, heard_at, summary_heard_at, COALESCE(comment_count_total, 0) AS comment_count, view_count::float8 AS view_count, embed_blocked, loudness_lufs, (SELECT COUNT(*)::int FROM content_versions v WHERE v.content_item_id = content_items.id) AS versions_count FROM content_items WHERE id = $1 AND user_id = $2`,
       [req.params.id, req.user!.userId]
     );
 
@@ -2142,6 +2144,10 @@ router.post('/:id/refetch', async (req, res) => {
           ? JSON.stringify(articleData.comments)
           : null;
 
+        // Marked paragraphs whose text did not change stay marked (services/highlights.ts)
+        const { html: newHtml, carried } = carryMarks(before.rows[0]?.html_content, articleData.cleaned_html);
+        if (carried > 0) console.log(`Refetch: ${carried} marked paragraph(s) of article ${id} kept their mark`);
+
         // A refetch keeps the title, which the user may have changed. Only an X post still under
         // X's own "Name (@handle) on X" takes the title the fetch gives now: its first words.
         const oldTitle = String(before.rows[0]?.title || '');
@@ -2173,7 +2179,7 @@ router.post('/:id/refetch', async (req, res) => {
             content_fetched_at = NOW()
           WHERE id = $12`,
           [
-            articleData.cleaned_html,
+            newHtml,
             articleData.content,
             articleData.author || articleData.byline,
             articleData.published_date,
@@ -2205,6 +2211,67 @@ router.post('/:id/refetch', async (req, res) => {
   } catch (error) {
     console.error('Error starting refetch:', error);
     res.status(500).json({ error: 'Failed to start refetch' });
+  }
+});
+
+// Highlights (frontend/src/highlights.ts explains both kinds). App sessions only: no API
+// token reaches this route (TOKEN_ROUTES), the watch marks through the open app.
+//   { blocks: [{ text, n }], marked }   an article's or text's paragraphs, as <mark> in its text
+//   { range: { from, to }, marked: true } a podcast's or video's stretch of transcript
+//   { at, marked: false }                 removes the transcript mark that holds the time `at`
+// A mark is not an edit of the text, so it saves no version snapshot. Wallabag gets the text
+// with its marks at the next sync.
+router.post('/:id/marks', async (req, res) => {
+  try {
+    const userId = req.user!.userId;
+    const { id } = req.params;
+    const marked = req.body?.marked === true;
+    const result = await query(
+      'SELECT type, html_content, highlights FROM content_items WHERE id = $1 AND user_id = $2',
+      [id, userId]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'Content not found' });
+    const row = result.rows[0];
+
+    if (req.body?.range !== undefined || req.body?.at !== undefined) {
+      if (row.type !== 'podcast_episode' && row.type !== 'video') {
+        return res.status(400).json({ error: 'Only podcasts and videos have transcript marks' });
+      }
+      const ranges = cleanRanges(row.highlights);
+      let next = ranges;
+      if (marked) {
+        const [range] = cleanRanges([req.body?.range]);
+        if (!range) return res.status(400).json({ error: 'range must be { from, to } in seconds, from <= to' });
+        next = withRange(ranges, range);
+      } else {
+        const at = Number(req.body?.at);
+        if (!Number.isFinite(at)) return res.status(400).json({ error: 'at must be a time in seconds' });
+        next = withoutRangeAt(ranges, at);
+      }
+      await query('UPDATE content_items SET highlights = $1::jsonb WHERE id = $2 AND user_id = $3', [
+        next.length > 0 ? JSON.stringify(next) : null,
+        id,
+        userId,
+      ]);
+      console.log(`[Marks] item ${id}: ${marked ? 'marked' : 'unmarked'} transcript, ${next.length} mark(s) now`);
+      return res.json({ highlights: next });
+    }
+
+    const refs = cleanRefs(req.body?.blocks);
+    if (refs.length === 0) return res.status(400).json({ error: 'blocks must name at least one paragraph as { text, n }' });
+    if (!row.html_content) return res.status(400).json({ error: 'This item has no text to mark' });
+    const { html, changed } = setHtmlMarks(row.html_content, refs, marked);
+    if (changed > 0) {
+      await query(
+        'UPDATE content_items SET html_content = $1, wallabag_needs_push = TRUE, updated_at = NOW() WHERE id = $2 AND user_id = $3',
+        [html, id, userId]
+      );
+    }
+    console.log(`[Marks] item ${id}: ${marked ? 'marked' : 'unmarked'} ${changed} of ${refs.length} paragraph(s)`);
+    res.json({ html_content: html, changed });
+  } catch (error) {
+    console.error('Error changing marks:', error);
+    res.status(500).json({ error: 'Failed to change the marks' });
   }
 });
 
