@@ -13,7 +13,6 @@ import { transcribeWithTimestamps, measureEpisodeLoudness } from '../services/tr
 import { withPlaybackGain, audioCopyIds } from '../services/loudness.js';
 import { getUserSetting } from '../services/ai-providers.js';
 import { generateLLMAlignment } from '../services/llm-alignment.js';
-import { buildWhisperPrompt } from '../services/whisper-prompt.js';
 import { deleteAudioFile } from '../services/audio-storage.js';
 import { summaryAudioKey, generateSummaryAudioForContent } from '../services/summary-audio.js';
 import { withAudioToken, audioToken } from '../services/audio-token.js';
@@ -1392,18 +1391,8 @@ router.post('/', async (req, res) => {
           ['generating_transcript', 0, 'transcript', createdItem.id]
         );
 
-        // Build Whisper prompt so it recognizes title, author, comment headers
-        const whisperPrompt = buildWhisperPrompt({
-          title: createdItem.title,
-          author: createdItem.author,
-          published_at: createdItem.published_at,
-          podcast_show_name: createdItem.podcast_show_name,
-          comments: createdItem.comments,
-        });
-        console.log('Generated Whisper Prompt for new episode:', whisperPrompt);
-
         episodeTranscribing = true;
-        transcribeWithTimestamps(audioUrlValue, req.user!.userId, whisperPrompt,
+        transcribeWithTimestamps(audioUrlValue, req.user!.userId,
           { id: createdItem.id, cacheHost: shouldCachePodcastHost(audioUrlValue) })
           .then(async (result) => {
             await query(
@@ -1742,10 +1731,6 @@ router.patch('/:id', async (req, res) => {
         {
           console.log(`Regenerating transcript for ${type} ${id}`);
 
-          // Build Whisper prompt hint for better transcription of key phrases
-          const whisperPrompt = buildWhisperPrompt({ title, author, published_at, comments });
-          console.log('Generated Whisper Prompt:', whisperPrompt);
-
           deferredTranscriptRegen = async () => {
             try {
               await query(
@@ -1760,7 +1745,7 @@ router.patch('/:id', async (req, res) => {
               const downloadUrl = (type === 'article' || type === 'text')
                 ? `${audio_url}${audio_url.includes('?') ? '&' : '?'}t=${audioToken(Number(id))}`
                 : audio_url;
-              const result = await transcribeWithTimestamps(downloadUrl, req.user!.userId, whisperPrompt,
+              const result = await transcribeWithTimestamps(downloadUrl, req.user!.userId,
                 type === 'podcast_episode' ? { id: Number(id), cacheHost: shouldCachePodcastHost(audio_url) } : undefined);
 
               // Decide up front whether LLM alignment will run (articles/texts that have a body).
@@ -2539,15 +2524,9 @@ router.post('/:id/generate-summary', async (req, res) => {
         ['generating_transcript', 0, 'transcript', id]
       );
       console.log(`Starting transcription (for summary) for content ${id}`);
-      const whisperPrompt = buildWhisperPrompt({
-        title: contentItem.title,
-        author: contentItem.author,
-        published_at: contentItem.published_at,
-        comments: contentItem.comments,
-      });
       const transcription = isVideo
         ? transcribeYouTubeVideo(req.user!.userId, contentItem.url, contentItem.duration ? Number(contentItem.duration) : null)
-        : transcribeWithTimestamps(contentItem.audio_url, req.user!.userId, whisperPrompt,
+        : transcribeWithTimestamps(contentItem.audio_url, req.user!.userId,
           contentItem.type === 'podcast_episode' ? { id: Number(id), cacheHost: shouldCachePodcastHost(contentItem.audio_url) } : undefined);
       transcription
         .then(async (result) => {

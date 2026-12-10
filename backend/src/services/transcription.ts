@@ -348,9 +348,6 @@ export async function measureEpisodeLoudness(contentId: number, audioUrl: string
 export async function transcribeWithTimestamps(
   audioSource: string | Buffer,
   userId: number,
-  // Unused: DeepInfra's Whisper gets no prompt (see transcribeFile), and buildWhisperPrompt()
-  // returns '' anyway. Kept until the callers stop passing it.
-  _initialPrompt?: string,
   // A podcast episode: its download is measured for loudness and the cache copy kept in step
   // with it (settlePodcastFile). cacheHost: the host is one the cache always keeps
   // (shouldCachePodcastHost), the callers check the stored audio_url.

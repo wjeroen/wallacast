@@ -1343,14 +1343,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
       ['transcribing', 95, contentId]
     );
 
-    // Whisper prompt: keep it minimal. Whisper's prompt only influences the first
-    // ~30-60 seconds of audio, so adding metadata about comments (which appear at
-    // the end) does nothing. Just pass an empty string. For chunked transcription
-    // the continuity strategy (previous chunk text) works better than static metadata.
-    const whisperPrompt = '';
-    console.log(`[TTS] Whisper prompt: empty (relying on continuity strategy for chunked audio)`);
-
-    const readAlong = transcribeWithTimestamps(audioBuffer, content.user_id, whisperPrompt)
+    const readAlong = transcribeWithTimestamps(audioBuffer, content.user_id)
       .then(async (transcriptResult) => {
           // Fix Whisper dropping the title: if the first word starts after 3s,
           // Whisper likely "consumed" the title (because the prompt matches the

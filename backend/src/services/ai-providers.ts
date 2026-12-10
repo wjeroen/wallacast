@@ -80,12 +80,6 @@ export async function getTranscriptionClientForUser(userId: number): Promise<Tra
     return { apiKey, model: chosenModel || 'openai/whisper-large-v3-turbo' };
 }
 
-// Legacy helper (renamed for clarity, but kept signature)
-export async function getOpenAIClientForUser(userId: number): Promise<OpenAI | null> {
-  const apiKey = await getUserSetting(userId, 'openai_api_key');
-  if (!apiKey) return null;
-  return new OpenAI({ apiKey });
-}
 
 // ===========================================================================
 // CHAT LLM PROVIDER REGISTRY + PER-JOB ROUTING
