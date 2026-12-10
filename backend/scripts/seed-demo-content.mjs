@@ -18,7 +18,7 @@ export const ONBOARDING_HTML = `
 <p>Everything here was produced by the same models a normal account would use. The narration scripts for this guide and the article were prepared by GPT-6 Luna. The voice is Puck, from the Kokoro text-to-speech model, served by DeepInfra. The word timings that drive the highlighting come from Whisper Large v3 Turbo, also on DeepInfra. The read-along alignment was matched by GPT-6 Luna. The summaries were written by Claude Sonnet 5. Images inside articles are described for the narration by a Gemma vision model.</p>
 
 <h2>What it costs</h2>
-<p>Wallacast itself is free and open source. The AI work runs on your own API keys, so you pay the providers directly, and only for what you generate. A typical article costs a few cents to narrate. One key from OpenAI or DeepInfra unlocks almost everything, and two keys unlock it all. The Settings page shows exactly which features each key enables.</p>
+<p>Wallacast itself is free and open source. The AI work runs on your own API keys, so you pay the providers directly, and only for what you generate. A typical article costs a few cents to narrate. One DeepInfra key unlocks almost everything, and a Gemini key adds video transcripts. The Settings page shows exactly which features each key enables.</p>
 
 <h2>Getting started with your own account</h2>
 <p>Create an account, open Settings, and paste an API key. Then add your first article on the Add tab, press generate audio, and give it a minute. That is the whole setup.</p>

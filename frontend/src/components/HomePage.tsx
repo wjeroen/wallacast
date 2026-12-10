@@ -488,8 +488,8 @@ export function HomePage({ isLight, onToggleTheme }: { isLight: boolean; onToggl
             <span>What it costs</span>
           </div>
           <p className="home-cost-text">
-            You bring API keys from OpenAI or DeepInfra and pay them directly, cents per article.
-            OpenRouter, Gemini, and Anthropic are also supported but offer limited functionality.
+            You bring API keys from DeepInfra and pay them directly, cents per article.
+            OpenAI, OpenRouter, Gemini, and Anthropic are also supported but offer limited functionality.
           </p>
         </section>
       </main>

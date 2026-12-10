@@ -55,8 +55,8 @@ Taken with the mock backend (see [Previewing the UI without a database](#preview
 | Frontend | React, Vite, TypeScript (PWA enabled) |
 | Database | PostgreSQL |
 | Authentication | JWT (access + refresh tokens), bcrypt password hashing |
-| TTS | Kokoro via DeepInfra, fallback to OpenAI gpt-4o-mini-tts (per-user API keys) |
-| Transcription | Whisper via DeepInfra, fallback to OpenAI whisper-1 (per-user API keys) |
+| TTS | Kokoro via DeepInfra or OpenRouter (per-user API keys) |
+| Transcription | Whisper via DeepInfra (per-user API key) |
 | Narration / alignment / summary LLMs | Per-feature provider + model choice (OpenAI, DeepInfra, OpenRouter, Anthropic, Gemini) |
 | Image descriptions | Gemini, DeepInfra, OpenAI, or OpenRouter vision (optional, per-user key) |
 | Article fetching | GraphQL for EA Forum/LessWrong, Substack comment extraction, standard scraper elsewhere |

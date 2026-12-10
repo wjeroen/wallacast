@@ -814,9 +814,7 @@ export class TTSError extends Error {
 }
 
 function ttsProviderName(baseURL: string): string {
-  if (baseURL.includes('deepinfra')) return 'DeepInfra';
-  if (baseURL.includes('openrouter')) return 'OpenRouter';
-  return 'OpenAI';
+  return baseURL.includes('openrouter') ? 'OpenRouter' : 'DeepInfra';
 }
 
 // True when the provider was overloaded, not broken: a 429 (DeepInfra also sends it when one
@@ -845,7 +843,7 @@ export async function generateArticleAudio(
   let provider: string | null = null;
   try {
     const userSettings = await getTTSOptionsForUser(userId);
-    let targetModel = userSettings.model || 'gpt-4o-mini-tts';
+    let targetModel = userSettings.model;
     let targetVoice = options.voice || userSettings.voice;
 
     // Voice variety: if the user selected multiple voices, pick one at random for this
@@ -863,12 +861,12 @@ export async function generateArticleAudio(
     const tts = await getTTSClientForUser(userId, targetModel);
 
     if (!tts) {
-      throw new Error('No AI API key set. Please configure OpenAI, DeepInfra, or OpenRouter in Settings.');
+      throw new Error('Audio needs a DeepInfra or OpenRouter API key for the Kokoro voices. Please add one in Settings.');
     }
     const openai = tts.client;
     provider = ttsProviderName(openai.baseURL);
-    // The router may rewrite the model id (e.g. 'openai/gpt-4o-mini-tts' when routed via
-    // OpenRouter). Use it for the API calls below.
+    // The router may rewrite the model id ('hexgrad/kokoro-82m' via OpenRouter). Use it for
+    // the API calls below.
     targetModel = tts.model;
 
     const textChunks = splitTextIntoChunks(articleText, PROCESSING_CONFIG.tts.chunkSize);

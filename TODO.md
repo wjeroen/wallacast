@@ -89,9 +89,7 @@
 
 ### Bug Fixes
 
-- [ ] **[P2]** OpenAI shuts down `gpt-4o-mini-tts` on 2027-01-06 (email of 2026-12-08). It is the voice for users with only an OpenAI key and an option in Settings. The replacement, `gpt-realtime-2.1-mini`, does not work on `/v1/audio/speech`, so it needs the Realtime API or another default (Kokoro). Jeroen's own account uses Kokoro
-- [ ] **[P2]** OpenAI shuts down `whisper-1` on 2027-02-26: the transcription fallback without a DeepInfra key (`ai-providers.ts`). Replacement: `gpt-transcribe`
-- [ ] **[P3]** Highlights: release the watch app with the bookmark button (`android/release.sh`, needs the real key), and decide whether comments and the title can be marked (now the button is dimmed for them)
+- [ ] **[P3]** Highlights: decide whether comments and the title can be marked (now the button is dimmed for them)
 - [ ] Autoplay with the screen off: Android cut Chrome's network about 5 s after an item switch (2026-12-05 13:40, Player Link on the same phone kept its network), so the next item's audio failed to load. Chrome's battery set to Unrestricted the same day, check the next screen-off listen in the [Playback] log (load-failed lines). Root fix, postponed by the user on 2026-12-05: an Android app of our own (see Future Ideas)
 - [ ] **[P2]** After the first screen-off of the 2026-11-08 17:12 PST test, the app sent nothing to the server for 21 minutes, not even a save when the user pressed Pause (the 17:47 test had no such gap). Next step: after the next gap, read the `[Playback]` lines for that time (`late=true` lines, and `playing` against `yt`)
 - [ ] **[P2]** After the screen was off, the app opened as an empty page (only the background) until it was refreshed, several times (reported 2026-11-08). An error while drawing would do this, so the app now has an error boundary (2026-11-08, see Completed). Next step: after the next empty page, look for a `page-error` line (the error) or `page-start` lines (reloads) in the `[Playback]` log
@@ -130,7 +128,7 @@
 - [ ] **[P2]** TTS narration improvements:
   - Skip the author-list outline before the comment section on LessWrong (sidebar content is being read).
   - Reduce repetition in narration. Seen live 2026-09-04 on "On the Loose" (hyperdimensional.co): the scriptwriter narrated a whole chunk of text twice, which then also degraded the read-along alignment (the article's element structure itself is clean, 42 well-sized elements, verified). Treated as a one-off for now; if it recurs, compare the script against the article text to see what the scriptwriter duplicated.
-- [ ] **[P2]** Change TTS prompt so Dutch sounds Flemish. Modify the TTS instructions in `openai-tts.ts` (add a Belgian/Flemish accent hint for Dutch content). Worth testing whether OpenAI's TTS model honors regional accents.
+- [ ] **[P2]** Dutch articles should sound Flemish. The OpenAI voices, which took accent instructions, are gone (2026-12-10). First check whether Kokoro speaks Dutch at all, else this waits for a Dutch-capable voice (see the Gemini voices in Future Ideas).
 - [ ] **[P2]** Fix podcast content provenance showing "fetched by wallabag" incorrectly.
 - [ ] **[P3]** Newsletter/digest summaries only cover the lead story. The article prompt's "single central thesis" framing collapses multi-section newsletters (e.g. Transformer) to the big story. First nudge applied (dropped the "rather than cover them all" clause). Decide on a fuller default-prompt rewrite (essay vs digest shape detector), and verify the full newsletter text actually lands in `html_content`.
 - [ ] **[P4]** Content 2567 (the Bill Gates NYT archive item) has audio but no read-along transcript, its auto-transcription died on the DeepInfra timeout before the retry widening (2026-09-03). Fix: the user taps "Regenerate transcript" on that item (needs their API key, Claude cannot trigger it).
@@ -197,6 +195,7 @@
 
 ## Completed Recently ✅
 
+- [x] **OpenAI voices and OpenAI transcription removed** (2026-12-10, user chose 1a and 2a): OpenAI shuts down `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` on 2027-01-06, and `whisper-1`, its only model with word timestamps, on 2027-02-26. TTS is now Kokoro only (DeepInfra or OpenRouter key), and transcripts DeepInfra only. A saved OpenAI voice falls back to Kokoro's Puck. No account on the hosted instance used either (checked 2026-12-09)
 - [x] **Highlights** (2026-12-09, user's design): the bookmark button on the timeline (right of the end time, also in focus and cinema mode) marks the part being read in a solid pale yellow: the read-along block in an article, the sentence before and the current one in a podcast or video (at most 80 words back and 20 ahead). Filled yellow while marked, a second tap unmarks. A double tap marks a paragraph in the Content tab. Marks are `<mark>` in the article text (`==text==` in Copy content and the editor) and survive a Refetch for unchanged paragraphs. Podcast marks are time ranges. The watch has a 5th button next to the star. Tested on the mock backend and the Wear OS emulator
 - [x] **Video timeline fits narrow phones** (2026-12-09): at 384 px a video's focus button sat 31 px past the screen edge. The bar now gets shorter instead
 
@@ -488,6 +487,8 @@
 
 ## Future Ideas (Nice to Have)
 
+- Gemini voices (user, 2026-12-10, option 1b): Google's `gemini-3.8-flash-tts` with 30 prebuilt voices, for users with a Gemini key. A real text-to-speech model, on Google's Interactions API. Check the price per minute first (the pricing page says it doubles on 2027-01-01)
+- OpenAI voices on `gpt-realtime-2.1-mini` (user, 2026-12-10, option 1c): OpenAI's replacement for its speech models, over the Realtime API (WebSocket), with the voices marin and cedar. It is a chat model, so it may change, skip or add words, and article text could steer it. Sessions last at most 60 minutes
 - Background play with a locked phone (postponed by the user, 2026-12-05): a small Android app that shows Wallacast in a WebView and runs a media playback service, the way Spotify stays alive, so Android cannot freeze it or cut its network. Big job, and every update needs a signed release. First see whether Chrome on Unrestricted plus the load retry is enough
 - [ ] LessWrong event pages (`/events/<id>`) are not read through LessWrong's API, which only takes `/posts/` and `/s/.../p/` addresses, so the general scraper stores the whole page with its RSVP list (item 2967, found 2026-10-23, user: not a priority). Events are posts in LessWrong's data, so adding `/events/<id>` to the id pattern in `fetchForumMagnumPost()` would probably be enough. Its Content tab no longer looks empty (the hidden blocks show since 2026-10-23). Putting React's streamed blocks back in their places when saving any page (the user did not decide yet) would also let the scraper find the article in such pages
 - Adding from the share menu without opening Wallacast (user, 2026-10-23, "maybe in the future"): a small Android app of our own, or the free HTTP Shortcuts app, sends a shared link with an API token in the background and shows "Added". It would also stop a share from reloading the app while audio plays
