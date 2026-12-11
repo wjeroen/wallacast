@@ -176,6 +176,23 @@ function wordsFromSegments(segments: any[]): ChunkResult['words'] {
   return out;
 }
 
+// NVIDIA's Nemotron 3.5 Transcribe on DeepInfra takes the same native endpoint and answers in
+// the same shape (words with word/start/end), and ignores the Whisper-only params above
+// (tested 2026-12-10). Two differences:
+//   - "It handles recordings up to one hour" (its DeepInfra model page), so longer audio is
+//     split (maxRequestSeconds).
+//   - "On multi-speaker audio, word timestamps need <spk:N> speaker tags in the instruction or
+//     diarize", so diarize is on. Each word then carries a speaker label, unused for now.
+// By default it writes "a readable transcript without fillers": no "um" or repeated words.
+function isNemotron(model: string): boolean {
+  return /nemotron/i.test(model);
+}
+
+/** The longest audio one request may send, in seconds: Infinity when only the file size counts. */
+function maxRequestSeconds(model: string): number {
+  return isNemotron(model) ? 55 * 60 : Infinity;
+}
+
 // Call DeepInfra's native inference endpoint (NOT the OpenAI-compatible one) so the safety params
 // above are actually honored. Native response returns words as { start, end, text }; we remap
 // `text` -> `word` so the rest of the pipeline is unchanged.
@@ -184,6 +201,7 @@ async function transcribeFileDeepInfra(filePath: string, apiKey: string, model: 
   const form = new FormData();
   form.append('audio', new Blob([fileBuffer], { type: 'audio/mpeg' }), 'audio.mp3');
   for (const [key, value] of Object.entries(DEEPINFRA_WHISPER_PARAMS)) form.append(key, value);
+  if (isNemotron(model)) form.append('diarize', 'true');
 
   const url = `https://api.deepinfra.com/v1/inference/${model}`;
   const res = await globalThis.fetch(url, {
@@ -402,8 +420,12 @@ export async function transcribeWithTimestamps(
     let transcriptText = '';
     let allWords: any[] = [];
 
-    if (fileSizeMB > PROCESSING_CONFIG.whisper.maxFileSizeMB) {
-      console.log(`File exceeds ${PROCESSING_CONFIG.whisper.maxFileSizeMB} MB limit (${fileSizeMB.toFixed(2)} MB), splitting...`);
+    const maxSeconds = maxRequestSeconds(model);
+    const tooLong = Number.isFinite(maxSeconds) && (await getAudioDuration(audioPath)) > maxSeconds;
+    if (fileSizeMB > PROCESSING_CONFIG.whisper.maxFileSizeMB || tooLong) {
+      console.log(tooLong
+        ? `Audio is longer than ${maxSeconds / 60} minutes, the most ${model} takes at once, splitting...`
+        : `File exceeds ${PROCESSING_CONFIG.whisper.maxFileSizeMB} MB limit (${fileSizeMB.toFixed(2)} MB), splitting...`);
       const chunkFiles = await splitAudioIntoChunks(audioPath, PROCESSING_CONFIG.whisper.chunkDurationMinutes, tempFiles);
 
       let timeOffset = 0;

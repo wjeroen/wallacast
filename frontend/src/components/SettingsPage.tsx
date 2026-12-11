@@ -104,12 +104,15 @@ const CHAT_PROVIDERS: Array<{ id: string; label: string; hint: string }> = [
 const TRANSCRIPTION_PROVIDERS: Array<{ id: string; label: string; hint: string }> = [
   { id: 'deepinfra', label: 'DeepInfra', hint: 'default = openai/whisper-large-v3-turbo' },
 ];
-// Quick-pick Whisper models on DeepInfra. The Model field stays free-text for anything else,
-// this dropdown just fills it in. large-v3 (full 32-layer decoder) hallucinates/loops noticeably
-// less than turbo (4 layers) on long podcasts, for about 2x the (still tiny) cost.
-const DEEPINFRA_WHISPER_PRESETS: Array<{ id: string; label: string }> = [
+// Quick-pick transcription models on DeepInfra. The Model field stays free-text for anything
+// else, this dropdown just fills it in. large-v3 (full 32-layer decoder) hallucinates/loops
+// noticeably less than turbo (4 layers) on long podcasts, for about 2x the (still tiny) cost.
+// Nemotron 3.5 Transcribe made fewer errors than Whisper in the user's tests (2026-12-01) and
+// costs $0.12 per hour, about 10x turbo.
+const DEEPINFRA_TRANSCRIPTION_PRESETS: Array<{ id: string; label: string }> = [
   { id: 'openai/whisper-large-v3-turbo', label: 'Whisper large-v3-turbo (cheaper)' },
   { id: 'openai/whisper-large-v3', label: 'Whisper large-v3 (full)' },
+  { id: 'nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B', label: 'Nemotron 3.5 Transcribe (more accurate)' },
 ];
 const chatHintFor = (provider: string) => CHAT_PROVIDERS.find(p => p.id === provider)?.hint || 'model name';
 // Effective default model per image-description provider. Used to pre-fill the model field and
@@ -1871,7 +1874,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
 
           <div className="form-group ai-job">
             <label>Transcription</label>
-            <small className="settings-hint" style={{ marginBottom: '0.5rem' }}>Turns podcast audio into text (Whisper).</small>
+            <small className="settings-hint" style={{ marginBottom: '0.5rem' }}>Turns podcast audio into text (Whisper or Nemotron).</small>
             <div className="ai-job-fields">
               <div className="ai-field">
                 <span className="ai-field-label">Provider</span>
@@ -1883,11 +1886,11 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
                 <div className="ai-field">
                   <span className="ai-field-label">Preset</span>
                   <select
-                    value={DEEPINFRA_WHISPER_PRESETS.some(p => p.id === formData.transcription_model) ? formData.transcription_model : ''}
+                    value={DEEPINFRA_TRANSCRIPTION_PRESETS.some(p => p.id === formData.transcription_model) ? formData.transcription_model : ''}
                     onChange={(e) => { if (e.target.value) handleChange('transcription_model', e.target.value); }}
                   >
                     <option value="">Custom…</option>
-                    {DEEPINFRA_WHISPER_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                    {DEEPINFRA_TRANSCRIPTION_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                   </select>
                 </div>
               )}

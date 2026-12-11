@@ -27,9 +27,9 @@ import { fetchYouTubeComments, fetchYouTubeMetadata, youtubeApiKey, YouTubeUnava
 import { refreshVideoDetails } from '../services/youtube-refresh.js';
 import { transcribeYouTubeVideo } from '../services/video-transcript.js';
 import { shapeTokenAdd, tokenBulk, lookupFeedItem, parseHttpUrl, parsePositiveInt, limitRefusal, existingItemIdForUrl } from '../services/token-actions.js';
-import { autoAudioSkipReason } from '../services/auto-audio.js';
+import { autoAudioSkipReason, audioEstimate, audioFields, AUDIO_IN_FLIGHT } from '../services/auto-audio.js';
 import { LIST_TEXT_CHARS } from '../config/processing.js';
-import { resolveGeneration, reserveMinutes, reserveItem, logChanges, textMinutes, summaryMinutes, episodeSummaryMinutes, commentChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
+import { resolveGeneration, reserveMinutes, reserveItem, logChanges, summaryMinutes, episodeSummaryMinutes, commentChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
 import { carryMarks, setHtmlMarks } from '../services/highlights.js';
 import { cleanRefs, cleanRanges, withRange, withoutRangeAt } from '../shared/highlights.js';
 import { MARKDOWN_ITEM_COLUMNS, loadCopyContentOptions, renderItemMarkdown, shortDescription, markdownFileName, uniqueFileName } from '../services/markdown-export.js';
@@ -168,7 +168,7 @@ router.get('/index', async (req, res) => {
     const result = await query(
       `SELECT id, type, title, url, author, published_at, created_at, updated_at, tags,
               is_starred, is_archived, summary_status, karma, podcast_show_name, audio_url,
-              heard_at, summary_heard_at,
+              heard_at, summary_heard_at, duration, generation_status,
               COALESCE(comment_count_total, 0) AS comment_count,
               LEFT(description, 1500) AS description,
               COALESCE(type IN ('podcast_episode', 'video')
@@ -180,10 +180,11 @@ router.get('/index', async (req, res) => {
         ORDER BY created_at DESC`,
       [req.user!.userId]
     );
-    res.json(result.rows.map((row) => {
+    res.json(result.rows.map(({ duration, generation_status, ...row }) => {
       const { source, altSource } = sourceUrls(row.url);
       return {
         ...row,
+        ...audioFields({ type: row.type, audio_url: row.audio_url, duration, generation_status }),
         url: source,
         alt_url: altSource,
         // A podcast episode has no article URL, so its media file IS its address, and it is
@@ -212,14 +213,18 @@ async function sendItemMarkdown(
   match?: { by: string; value: string }
 ) {
   const result = await query(
-    `SELECT ${MARKDOWN_ITEM_COLUMNS} FROM content_items WHERE id = $1 AND user_id = $2`,
+    `SELECT ${MARKDOWN_ITEM_COLUMNS}, generation_status, comment_source FROM content_items WHERE id = $1 AND user_id = $2`,
     [id, userId]
   );
   if (result.rows.length === 0) {
     return res.status(404).json({ error: 'Content not found' });
   }
-  const row = result.rows[0];
+  const { generation_status, comment_source, ...row } = result.rows[0];
   const opts = await loadCopyContentOptions(userId);
+  // What audio made now would hold and cost (articles and texts only), see audioEstimate
+  const estimate = row.type === 'article' || row.type === 'text'
+    ? await audioEstimate({ ...row, user_id: userId, comment_source, comment_count_total: row.comment_count })
+    : { narrated_chars: null, audio_minutes: null, comments_narrated: null };
   const { source, altSource } = sourceUrls(row.url);
   res.json({
     id: row.id,
@@ -239,6 +244,8 @@ async function sendItemMarkdown(
     is_starred: row.is_starred,
     is_archived: row.is_archived,
     summary_status: row.summary_status,
+    ...audioFields({ type: row.type, audio_url: row.audio_url, duration: row.duration, generation_status }),
+    ...estimate,
     markdown: renderItemMarkdown(row, opts),
   });
 }
@@ -770,12 +777,19 @@ router.get('/preview', async (req, res) => {
       summary_audio_url: null, comment_count: articleData.comment_count_total || 0,
     };
     const markdown = renderItemMarkdown(row, await loadCopyContentOptions(req.user!.userId));
+    // What audio would hold and cost once added, under today's settings (see audioEstimate)
+    const estimate = await audioEstimate({
+      user_id: req.user!.userId, url, content: row.content, html_content: row.html_content,
+      comments: row.comments, comment_source: articleData.comment_source || null,
+      comment_count_total: row.comment_count,
+    });
     res.json({
       title: row.title,
       author: row.author,
       published_at: row.published_at,
       url,
       comment_count: row.comment_count,
+      ...estimate,
       markdown,
     });
   } catch (error) {
@@ -1229,7 +1243,6 @@ router.post('/', async (req, res) => {
       return false;
     };
     const itemChars = token ? String(processedContent || htmlContent || '').length + commentChars(extractedComments) : 0;
-    const itemMinutes = token ? textMinutes(itemChars) : 0;
 
     // A token's summary of a podcast episode or video starts once its transcript is made
     // (summarizeAfterTranscript), but its minutes count now, and a skip is marked on the item
@@ -1271,7 +1284,7 @@ router.post('/', async (req, res) => {
         if (skipReason) {
           console.log(`Skipping auto-generation for ${createdItem.id}: ${skipReason}`);
           if (token) tokenReport.skipped.push({ what: 'audio', reason: skipReason });
-        } else if (!(await fitsTokenBudget('audio', itemMinutes))) {
+        } else if (!(await fitsTokenBudget('audio', token ? (await audioEstimate(createdItem, false)).audio_minutes : 0))) {
           console.log(`Skipping auto-generation for ${createdItem.id}: over the token's minute limit`);
         } else {
         console.log(`Auto-generating audio for ${type} ${createdItem.id}`);
@@ -2358,10 +2371,13 @@ router.post('/:id/generate-audio', async (req, res) => {
   try {
     const { id } = req.params;
     const { regenerate, exclude_comments } = req.body;
+    const token = req.apiToken;
 
-    // OPTIMIZED: Select only necessary columns, excluding audio_data
+    // Never audio_data (the old BLOB)
     const contentResult = await query(
-      'SELECT id, type, generation_status, generation_progress, audio_url, comment_count_total FROM content_items WHERE id = $1 AND user_id = $2',
+      `SELECT id, user_id, type, url, content, html_content, comments, comment_source, generation_status,
+              generation_progress, audio_url, duration, comment_count_total
+         FROM content_items WHERE id = $1 AND user_id = $2`,
       [id, req.user!.userId]
     );
 
@@ -2376,34 +2392,49 @@ router.post('/:id/generate-audio', async (req, res) => {
       return res.status(400).json({ error: 'TTS only available for articles and text' });
     }
 
-    // Any non-terminal (in-flight) status means a pipeline is already running. Auto-generation
-    // sets 'starting' first, so guarding only on 'generating_audio' let a click in that window
-    // double-start TTS (double spend). Guard on the full in-flight set instead.
-    const IN_FLIGHT_STATUSES = [
-      'starting', 'fetching', 'extracting_content', 'content_ready',
-      'generating_audio', 'generating_transcript', 'ready',
-    ];
-    if (!regenerate && IN_FLIGHT_STATUSES.includes(contentItem.generation_status)) {
+    // A running audio job (AUDIO_IN_FLIGHT) is never started twice: a token is refused even
+    // with regenerate, so it cannot double the automatic audio of an item it just added. The
+    // app's Regenerate may restart a job (a stuck one, for example).
+    if ((!regenerate || token) && AUDIO_IN_FLIGHT.includes(contentItem.generation_status)) {
       return res.status(409).json({
         error: 'Audio generation already in progress',
+        code: 'audio_in_progress',
         generation_status: contentItem.generation_status,
         generation_progress: contentItem.generation_progress
       });
     }
 
-    // CHANGED: Check audio_url instead of audio_data to avoid fetching BLOB
+    // A token that asks for audio an item already has gets it refused, so a request for audio
+    // the automatic generation already made costs nothing. regenerate: true makes it again.
+    if (token && contentItem.audio_url && !regenerate) {
+      return res.status(409).json({
+        error: 'This item already has audio. Send regenerate: true to make it again.',
+        code: 'audio_exists',
+        ...audioFields(contentItem),
+      });
+    }
+
     if (regenerate && contentItem.audio_url) {
       console.log(`Regenerating: Will replace existing audio data`);
     }
 
-    if (!(await tokenMayGenerate(req, res, 'audio', textMinutes(await itemTextChars(Number(id), req.user!.userId, !exclude_comments)), Number(id)))) return;
+    // Comments: the app narrates them unless exclude_comments, when the settings narrate comments
+    // from the item's source. A token without exclude_comments follows the settings as they are
+    // today, the comment limit included (audioEstimate). A token is charged for what is narrated.
+    let excludeComments = !!exclude_comments;
+    let estimate: Awaited<ReturnType<typeof audioEstimate>> | null = null;
+    if (token) {
+      estimate = await audioEstimate(contentItem, typeof exclude_comments === 'boolean' ? exclude_comments : undefined);
+      excludeComments = !estimate.comments_narrated;
+      if (!(await tokenMayGenerate(req, res, 'audio', estimate.audio_minutes, Number(id)))) return;
+    }
 
     await query(
       'UPDATE content_items SET generation_status = $1, generation_progress = $2, generation_error = NULL, current_operation = $3 WHERE id = $4',
       ['generating_audio', 0, 'audio', id]
     );
 
-    generateAudioForContent(parseInt(id), !!regenerate, !!exclude_comments)
+    generateAudioForContent(parseInt(id), !!regenerate, excludeComments)
       .then((result) => {
         console.log(`Audio generation pipeline started for ${id}`);
         // Note: Final status will be set by transcription/alignment handler
@@ -2419,7 +2450,8 @@ router.post('/:id/generate-audio', async (req, res) => {
     res.json({
       message: 'Audio generation started',
       generation_status: 'generating_audio',
-      generation_progress: 0
+      generation_progress: 0,
+      ...(estimate || {}),
     });
   } catch (error) {
     console.error('Error starting TTS generation:', error);

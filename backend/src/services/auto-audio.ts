@@ -1,6 +1,6 @@
 import { getUserSetting } from './ai-providers.js';
 import { isEAForumUrl } from './article-fetcher.js';
-import { commentChars } from './token-limits.js';
+import { commentChars, textMinutes } from './token-limits.js';
 
 /** The item fields that decide what an article's audio narrates. */
 export interface NarratedItem {
@@ -52,16 +52,22 @@ export async function overAutoAudioCap(item: NarratedItem): Promise<{ chars: num
   return chars > max ? { chars, max } : null;
 }
 
+/** The comment limit "No auto-generating articles with over N comments" (max_narrated_comments,
+ *  default 50, replies included). */
+export async function maxNarratedComments(userId: number): Promise<number> {
+  return parseInt((await getUserSetting(userId, 'max_narrated_comments')) || '', 10) || 50;
+}
+
 /** Why automatic audio skips this article, or null when it may run: more comments than
- *  max_narrated_comments (default 50, replies included, only when its comments are
- *  narrated), or, with `lengthCap`, over the length cap above. */
+ *  max_narrated_comments (only when its comments are narrated), or, with `lengthCap`, over
+ *  the length cap above. */
 export async function autoAudioSkipReason(
   item: NarratedItem & { comment_count_total?: number | null },
   lengthCap = true,
 ): Promise<string | null> {
   const count = Number(item.comment_count_total) || 0;
   if (count > 0 && (await settingsNarrateComments(item))) {
-    const max = parseInt((await getUserSetting(item.user_id, 'max_narrated_comments')) || '', 10) || 50;
+    const max = await maxNarratedComments(item.user_id);
     if (count > max) return `${count} comments is more than your maximum of ${max} narrated comments`;
   }
   if (lengthCap) {
@@ -69,4 +75,64 @@ export async function autoAudioSkipReason(
     if (over) return `${over.chars} characters is more than your maximum of ${over.max} for automatic audio`;
   }
   return null;
+}
+
+/** The comment settings audioEstimate applies: whether the settings narrate comments from the
+ *  item's source (settingsNarrateComments), and max_narrated_comments. */
+export interface CommentRules { narrateSource: boolean; maxComments: number }
+
+/** What article audio made now holds and what it costs an API token. Comments count when
+ *  they would be narrated:
+ *  - excludeComments true: never.
+ *  - excludeComments false: when the settings narrate comments from the item's source, the
+ *    rule the app's Generate button follows.
+ *  - excludeComments undefined, a token's default: as with false, and only when the item has
+ *    no more comments than max_narrated_comments.
+ *  narrated_chars is the plain text (`content`) plus those comments, the count the minute
+ *  limits charge in POST /:id/generate-audio, and audio_minutes is that count at
+ *  CHARS_PER_MINUTE (900, at least 1). The real audio is usually a little shorter or longer:
+ *  the narration script changes the text. */
+export function estimateAudio(
+  item: { content?: string | null; comments?: unknown; comment_count_total?: number | null },
+  rules: CommentRules,
+  excludeComments?: boolean,
+): { narrated_chars: number; audio_minutes: number; comments_narrated: boolean } {
+  const commentText = commentChars(item.comments);
+  const narrateComments = excludeComments !== true && commentText > 0 && rules.narrateSource
+    && (excludeComments === false || (Number(item.comment_count_total) || 0) <= rules.maxComments);
+  const narrated_chars = String(item.content || '').length + (narrateComments ? commentText : 0);
+  return { narrated_chars, audio_minutes: textMinutes(narrated_chars), comments_narrated: narrateComments };
+}
+
+/** estimateAudio with the user's settings as they are now. */
+export async function audioEstimate(
+  item: NarratedItem & { comment_count_total?: number | null },
+  excludeComments?: boolean,
+): Promise<{ narrated_chars: number; audio_minutes: number; comments_narrated: boolean }> {
+  const rules: CommentRules = commentChars(item.comments) > 0 && excludeComments !== true
+    ? { narrateSource: await settingsNarrateComments(item), maxComments: await maxNarratedComments(item.user_id) }
+    : { narrateSource: false, maxComments: 0 };
+  return estimateAudio(item, rules, excludeComments);
+}
+
+/** The generation statuses of a running audio job. Auto-generation sets 'starting' first, so
+ *  the whole set counts, not only 'generating_audio'. 'ready' means the audio is saved and its
+ *  read-along transcript is being made. */
+export const AUDIO_IN_FLIGHT = [
+  'starting', 'fetching', 'extracting_content', 'content_ready',
+  'generating_audio', 'generating_transcript', 'ready',
+];
+
+/** The audio fields API tokens see (GET /index, the Markdown routes, a refused generate-audio):
+ *  - has_audio: Wallacast has audio to play, an article's or text's narration or a podcast
+ *    episode. Videos play in YouTube's player, so they never count.
+ *  - audio_duration_seconds: its length, null without audio or when unknown.
+ *  - audio_generating: an audio job runs for this article or text now. */
+export function audioFields(row: { type: string; audio_url?: string | null; duration?: number | string | null; generation_status?: string | null }) {
+  const hasAudio = !!row.audio_url && ['article', 'text', 'podcast_episode'].includes(row.type);
+  return {
+    has_audio: hasAudio,
+    audio_duration_seconds: hasAudio && Number(row.duration) > 0 ? Math.round(Number(row.duration)) : null,
+    audio_generating: (row.type === 'article' || row.type === 'text') && AUDIO_IN_FLIGHT.includes(row.generation_status || ''),
+  };
 }

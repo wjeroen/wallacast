@@ -50,10 +50,22 @@ The backend address is the one the app talks to (for the hosted instance, the Ra
 
 ### Reading the library
 
-- `GET /api/content/index`: one small row per item, newest first (`id, type, title, url, alt_url, audio_url, author, published_at, created_at, tags, is_starred, is_archived, summary_status, comment_count, description` cut to 300 characters, `has_transcript`, `heard_at` and `summary_heard_at` (when the audio or the summary audio was last heard to its end, null when never), and a few more). `type` is `article`, `text`, `podcast_episode` or `video` (a YouTube video, its `url` is the `youtube.com/watch?v=` address).
-- `GET /api/content/:id/markdown` and `GET /api/content/markdown?url=<address>`: the item exactly as the app's Copy content button gives it, in `markdown`. 404 when no item has that address.
+- `GET /api/content/index`: one small row per item, newest first (`id, type, title, url, alt_url, audio_url, author, published_at, created_at, tags, is_starred, is_archived, summary_status, comment_count, description` cut to 300 characters, `has_transcript`, `heard_at` and `summary_heard_at` (when the audio or the summary audio was last heard to its end, null when never), the audio fields below, and a few more). `type` is `article`, `text`, `podcast_episode` or `video` (a YouTube video, its `url` is the `youtube.com/watch?v=` address).
+- `GET /api/content/:id/markdown` and `GET /api/content/markdown?url=<address>`: the item exactly as the app's Copy content button gives it, in `markdown`, with the audio fields and the audio estimate below. 404 when no item has that address.
 - `GET /api/content/summaries?ids=12,40,41`: only the summaries, for judging many items without reading their full text. At most 200 ids, answered in the order asked, ids that are not yours left out: `{ "items": [{ "id", "type", "title", "url", "summary_status", "summary_error", "summary", "comment_summary", "summary_generated_at" }] }`. `summary` is null when the item has none. `summary_status` is `generating` while one is being made, `failed` when making it failed, and `skipped` when a token's minute limit left it out, with the reason in `summary_error`. The index's `summary_status` tells which ids are worth asking for (`completed`).
 - `GET /api/content/tags/all`: `{ "tags": [{ "tag": "ai-safety", "count": 12 }, ...] }`.
+
+The index and the Markdown routes give each item's audio:
+- `has_audio`: Wallacast has audio to play, an article's or text's narration or a podcast episode. Always false for a video, which plays in YouTube's player.
+- `audio_duration_seconds`: its length, null without audio.
+- `audio_generating`: an audio job runs for the article or text now, for example the automatic audio of an item just added. Its read-along transcript counts too, so `has_audio` can already be true.
+
+The Markdown routes and the preview below also estimate audio made now, for articles and texts (null for other types):
+- `narrated_chars`: the text plus its comments when they would be narrated. That is when the settings "Narrate EA Forum / LessWrong comments" or "Narrate Substack comments" allow comments from that source (comments from other sites always count), and the item has no more comments than the comment limit ("No auto-generating articles with over N comments", replies included).
+- `audio_minutes`: `narrated_chars` at 900 characters a minute, at least 1. This is what `generate-audio` charges against the minute limits. The real audio is usually a little shorter or longer, because the narration script changes the text.
+- `comments_narrated`: whether the comments count.
+
+The settings are read when you ask, so the estimate follows them as they are that day. The setting "Only under N characters" is left out: it applies only to automatic audio.
 
 ### The feed
 
@@ -64,7 +76,7 @@ The backend address is the one the app talks to (for the hosted instance, the Ra
 
 ### Reading an article without saving it
 
-`GET /api/content/preview?feed_item_id=123` (or `?url=` with `add_any`): Wallacast fetches the page exactly as an add would, through its bot-check and archive fallbacks, and answers `{ title, author, published_at, url, comment_count, markdown }`. Nothing is stored and nothing is generated, so it uses no generation minutes, but it counts as one item against the item limits. A page behind a bot check or a paywall can take a minute or more: other copies are tried for at most 2 minutes. A page that holds more than 5 MB once its scripts and styles are cut is refused. Episodes have no page, their text is the feed's `teaser` and `description`.
+`GET /api/content/preview?feed_item_id=123` (or `?url=` with `add_any`): Wallacast fetches the page exactly as an add would, through its bot-check and archive fallbacks, and answers `{ title, author, published_at, url, comment_count, narrated_chars, audio_minutes, comments_narrated, markdown }` (the audio estimate above, as if the article were in the library). Nothing is stored and nothing is generated, so it uses no generation minutes, but it counts as one item against the item limits. A page behind a bot check or a paywall can take a minute or more: other copies are tried for at most 2 minutes. A page that holds more than 5 MB once its scripts and styles are cut is refused. Episodes have no page, their text is the feed's `teaser` and `description`.
 
 ### Adding
 
@@ -128,7 +140,10 @@ Both are logged, and Undo in Settings unsubscribes from a feed the token added, 
 All five are off for a new token.
 
 - `POST /api/content/:id/refetch` reads an article (or a YouTube video's details) from the web again, as the app's "Refetch from web" does. It counts as one item and answers `{ message }`, or `409` while the item is still being processed. The summary is not renewed by it. The title stays, except an X post still titled "Name (@handle) on X", which takes its first words.
-- `POST /api/content/:id/generate-audio` with `{ "regenerate": true }` to replace existing audio (`exclude_comments` leaves the comments out).
+- `POST /api/content/:id/generate-audio` makes an article's or text's audio and answers with the audio estimate it was charged for.
+  - Comments: without `exclude_comments` they are narrated exactly when the estimate counts them, so the settings decide. `"exclude_comments": true` leaves them out, and `false` narrates them when the source setting allows, whatever their number.
+  - An item that already has audio answers `409` with `code` `audio_exists` and the audio fields, and nothing is charged. Send `"regenerate": true` to make it again.
+  - While an audio job runs, for example the automatic audio of an item just added, it answers `409` with `code` `audio_in_progress`, also with `regenerate`. Ask again once `audio_generating` is false.
 - `POST /api/content/:id/generate-summary` (`{ "regenerate": true }` to replace one). A podcast episode or video needs its transcript first: add `"generate_transcript": true` (needs `generate_transcript`). Add `"generate_audio": true` for its summary audio too (needs `generate_summary_audio`). The app's own automatic settings never add anything to a token's request.
 - `POST /api/content/:id/generate-summary-audio` reads an existing summary aloud.
 - `POST /api/transcription/content/:id` transcribes a podcast episode (`{ "regenerate": true }` to replace a transcript). No summary follows by itself.
@@ -157,7 +172,7 @@ Each token has these limits, set under the token in Settings. They are rolling w
 | Generations per 2 days | 300 | 5,000 | the same |
 | Subscriptions per hour | 10 | 100 | every feed the token subscribed to |
 
-Minutes are estimated before a generation starts: an article's audio counts its text (plus its comments) at 900 characters a minute, at least one minute. A summary counts a tenth of that, at least one minute, since summarizing costs far less than narrating. The summary of a podcast episode or video counts a tenth of its duration, at least one minute, and starts once its transcript is done. A transcript counts the episode's duration (60 minutes when the feed gives none), summary audio 3 minutes.
+Minutes are estimated before a generation starts: an article's audio counts its text, plus its comments when they are narrated (the audio estimate above), at 900 characters a minute, at least one minute. A summary counts a tenth of that, at least one minute, since summarizing costs far less than narrating. The summary of a podcast episode or video counts a tenth of its duration, at least one minute, and starts once its transcript is done. A transcript counts the episode's duration (60 minutes when the feed gives none), summary audio 3 minutes.
 
 - Over an item limit, the request answers `429` with `{ error, limit, max, used }`.
 - Over a minute or generation limit, the item is still added, the generation that does not fit is skipped, and `generation.skipped` says so.

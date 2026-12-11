@@ -319,4 +319,39 @@ remote.sendCommand(HIDDEN, { action: 'play' });
 assert.deepEqual((await shownPage).map((c) => c.action), ['play'], 'a page in front plays itself');
 console.log('✅ remote control commands and state, and Player Link for a sleeping, closed or hidden page');
 
+// ---- 7. audio for tokens: the estimate and the audio fields (services/auto-audio.ts) --------
+{
+  const { estimateAudio, audioFields } = await import('../src/services/auto-audio.ts');
+  const body = 'x'.repeat(9000);
+  const comments = [{ content: '<p>' + 'c'.repeat(1800) + '</p>', replies: [{ content: 'r'.repeat(900) }] }];
+  const on = { narrateSource: true, maxComments: 50 };
+  // The token default: comments count when the settings narrate them and the item is under the limit
+  assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 2 }, on),
+    { narrated_chars: 11700, audio_minutes: 13, comments_narrated: true });
+  assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 51 }, on),
+    { narrated_chars: 9000, audio_minutes: 10, comments_narrated: false }, 'over the comment limit: the body only');
+  assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 2 }, { narrateSource: false, maxComments: 50 }),
+    { narrated_chars: 9000, audio_minutes: 10, comments_narrated: false }, 'Narrate ... comments off: the body only');
+  // An explicit exclude_comments
+  assert.equal(estimateAudio({ content: body, comments, comment_count_total: 51 }, on, false).comments_narrated, true,
+    'exclude_comments false narrates them as the app does, the limit aside');
+  assert.equal(estimateAudio({ content: body, comments, comment_count_total: 51 }, { narrateSource: false, maxComments: 50 }, false).comments_narrated, false,
+    'but never against the settings');
+  assert.equal(estimateAudio({ content: body, comments, comment_count_total: 2 }, on, true).narrated_chars, 9000);
+  // The same minutes the token limits charge
+  assert.equal(estimateAudio({ content: body, comments: [], comment_count_total: 0 }, on).audio_minutes, textMinutes(9000));
+  assert.equal(estimateAudio({ content: '', comments: null }, on).audio_minutes, 1, 'at least 1 minute');
+
+  assert.deepEqual(audioFields({ type: 'article', audio_url: '/api/content/5/audio', duration: 612.4, generation_status: 'completed' }),
+    { has_audio: true, audio_duration_seconds: 612, audio_generating: false });
+  assert.deepEqual(audioFields({ type: 'article', audio_url: null, duration: null, generation_status: 'starting' }),
+    { has_audio: false, audio_duration_seconds: null, audio_generating: true }, 'automatic audio that just started');
+  assert.deepEqual(audioFields({ type: 'text', audio_url: '/api/content/6/audio', duration: 300, generation_status: 'ready' }),
+    { has_audio: true, audio_duration_seconds: 300, audio_generating: true }, 'audio saved, read-along still running');
+  assert.deepEqual(audioFields({ type: 'podcast_episode', audio_url: 'https://cdn.example/ep.mp3', duration: 3600, generation_status: 'generating_transcript' }),
+    { has_audio: true, audio_duration_seconds: 3600, audio_generating: false }, 'a transcript is not audio');
+  assert.equal(audioFields({ type: 'video', audio_url: null, duration: 900 }).has_audio, false, 'videos play in YouTube');
+  console.log('✅ audio estimates follow the comment settings, audio fields for tokens');
+}
+
 console.log('\nALL API TOKEN CHECKS PASSED');
