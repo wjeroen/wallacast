@@ -39,8 +39,8 @@ import java.util.function.BooleanSupplier;
 
 /**
  * The Wallacast remote for a watch. It shows what the Wallacast app on the phone plays and
- * sends play, pause, next, previous, 15 seconds back and forward, shuffle, speed, archive and
- * star, with the Lucide icons the app uses (res/drawable, made by android/tools/lucide2vector.py).
+ * sends play, pause, next, previous, 15 seconds back and forward, shuffle, speed, archive, star
+ * and bookmark (marks the part playing now), with the Lucide icons the app uses (res/drawable, made by android/tools/lucide2vector.py).
  * An Update button shows when the GitHub release android-latest holds a newer version
  * (android/release.sh puts it there), and installs it after one confirmation on the watch.
  *
@@ -60,7 +60,7 @@ public class MainActivity extends Activity {
     private static final long POLL_MS = 2000;
     /** How often the clock moves on while audio plays */
     private static final long TICK_MS = 250;
-    /** How long a tapped archive or star waits, dimmed, for the phone to confirm it */
+    /** How long a tapped archive, star or bookmark waits, dimmed, for the phone to confirm it */
     private static final long WANT_MS = 8000;
     /** How long play, pause, next, previous, shuffle and speed wait, dimmed, for the phone (a play
      *  through Player Link can take a few seconds) */
@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
      *   1: title, author and clock on their own lines, the buttons in three rows
      *   2: the author shares the clock's line, the buttons in three rows
      *   3: title, author and clock on their own lines, the 15-second skips beside previous and
-     *      next, and shuffle, speed, archive and star in one row
+     *      next, and shuffle, speed, archive, star and bookmark in one row
      */
     private static final int DEFAULT_LAYOUT = 3;
     /** The gap in dp between the last row of buttons and the Update button */
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
     private int layout;
     private TickerText title;
     private TextView author, status;
-    private RoundButton play, previous, next, back, forward, shuffle, speed, archive, star, update;
+    private RoundButton play, previous, next, back, forward, shuffle, speed, archive, star, bookmark, update;
 
     private static final String RELEASE = "https://github.com/wjeroen/wallacast/releases/download/android-latest/";
     private static final String INSTALL_STATUS = "io.github.wjeroen.wallacast.watch.INSTALL_STATUS";
@@ -134,17 +134,17 @@ public class MainActivity extends Activity {
     private double skipTarget = Double.NaN;
     private long skipAt;
 
-    /** A tapped archive or star waits, dimmed, until the phone's report shows the new state */
+    /** A tapped archive, star or bookmark waits, dimmed, until the phone's report shows the new state */
     private long wantItem = -1;
-    private Boolean wantArchived, wantStarred;
-    private long wantArchivedUntil, wantStarredUntil;
+    private Boolean wantArchived, wantStarred, wantMarked;
+    private long wantArchivedUntil, wantStarredUntil, wantMarkedUntil;
 
     private final Runnable pollTask = this::poll;
     private final Runnable tickTask = new Runnable() {
         @Override
         public void run() {
             // A wait for the phone that ran out shows at once, not at the next poll
-            if (wantArchived != null || wantStarred != null || !waits.isEmpty()) render();
+            if (wantArchived != null || wantStarred != null || wantMarked != null || !waits.isEmpty()) render();
             else renderStatus();
             if (polling) main.postDelayed(this, TICK_MS);
         }
@@ -537,7 +537,8 @@ public class MainActivity extends Activity {
     }
 
     /** itemId: archive and star name the item shown, so the phone changes that one even when
-     *  its player moved on in the meantime */
+     *  its player moved on in the meantime. A bookmark names it so the phone marks nothing
+     *  once another item plays. */
     private void send(String action, Object value, long itemId) {
         if (!isSetUp()) return;
         JSONObject body = new JSONObject();
@@ -556,6 +557,7 @@ public class MainActivity extends Activity {
                 // Nothing changes on the phone, so every waiting button and a shown skip go back
                 wantArchived = null;
                 wantStarred = null;
+                wantMarked = null;
                 waits.clear();
                 skipTarget = Double.NaN;
                 if (code == 409) flash(errorOf(text, "Open Wallacast on your phone"));
@@ -798,15 +800,19 @@ public class MainActivity extends Activity {
             upper.addView(forward);
             col.addView(upper);
 
+            // Five buttons fit the round screen at this height with 3 dp margins (checked on the
+            // 450 x 450 emulator, 2026-12-09)
             last = row();
-            shuffle = button(32, 32, 4, v -> onShuffle());
-            speed = button(40, 32, 4, v -> onSpeed());
-            archive = button(32, 32, 4, v -> onArchive());
-            star = button(32, 32, 4, v -> onStar());
+            shuffle = button(32, 32, 3, v -> onShuffle());
+            speed = button(40, 32, 3, v -> onSpeed());
+            archive = button(32, 32, 3, v -> onArchive());
+            star = button(32, 32, 3, v -> onStar());
+            bookmark = button(32, 32, 3, v -> onMark());
             last.addView(shuffle);
             last.addView(speed);
             last.addView(archive);
             last.addView(star);
+            last.addView(bookmark);
             col.addView(last);
         } else {
             LinearLayout transport = row();
@@ -834,8 +840,10 @@ public class MainActivity extends Activity {
             last = row();
             archive = button(32, 32, 4, v -> onArchive());
             star = button(32, 32, 4, v -> onStar());
+            bookmark = button(32, 32, 4, v -> onMark());
             last.addView(archive);
             last.addView(star);
+            last.addView(bookmark);
             col.addView(last);
         }
         previous.setIcon(R.drawable.ic_skip_back, 0.5f, null);
@@ -913,6 +921,30 @@ public class MainActivity extends Activity {
         wantStarredUntil = System.currentTimeMillis() + WANT_MS;
         send(now ? "unstar" : "star", null, wantItem);
         render();
+    }
+
+    /** Marks or unmarks the part the phone plays now (a paragraph, or a podcast's sentences).
+     *  Only while the same item plays, since the mark goes where it plays. */
+    private void onMark() {
+        if (state == null || markWaiting() || !state.optBoolean("can_mark")) return;
+        boolean now = state.optBoolean("is_marked");
+        wantItem = currentItem();
+        wantMarked = !now;
+        wantMarkedUntil = System.currentTimeMillis() + WANT_MS;
+        send(now ? "unmark" : "mark", null, wantItem);
+        render();
+    }
+
+    /** True while a tapped bookmark waits for the phone. Ends when the report shows the new
+     *  state, when another item plays, or after WANT_MS without a message: by then the phone
+     *  may play the next part, whose state differs anyway. */
+    private boolean markWaiting() {
+        if (wantMarked == null) return false;
+        boolean reported = state != null && state.optBoolean("is_marked");
+        if (wantMarked == reported || wantItem != currentItem() || System.currentTimeMillis() > wantMarkedUntil) {
+            wantMarked = null;
+        }
+        return wantMarked != null;
     }
 
     /** True while a tapped archive waits for the phone. Ends when the report shows the new
@@ -1055,6 +1087,9 @@ public class MainActivity extends Activity {
         // Dimmed, like the Update button while it works, until the phone confirms
         archive.setEnabled(full && !archiveWaiting());
         star.setEnabled(full && !starWaiting());
+        // Dimmed while the title, the byline or a comment plays (nothing to mark), or the
+        // item has no read-along or transcript
+        bookmark.setEnabled(full && state.optBoolean("can_mark") && !markWaiting());
 
         boolean shuffleOn = state != null && state.optBoolean("shuffle");
         shuffle.setIcon(R.drawable.ic_shuffle, 0.55f, null);
@@ -1064,6 +1099,10 @@ public class MainActivity extends Activity {
         boolean starred = state != null && state.optBoolean("is_starred");
         star.setIcon(starred ? R.drawable.ic_star_filled : R.drawable.ic_star, 0.5f, null);
         star.setColors(0xFF1E293B, starred ? 0xFFFBBF24 : 0xFFF1F5F9);
+        // A marked part's bookmark is yellow and filled, like the star and the app's button
+        boolean marked = state != null && state.optBoolean("is_marked");
+        bookmark.setIcon(marked ? R.drawable.ic_bookmark_filled : R.drawable.ic_bookmark, 0.5f, null);
+        bookmark.setColors(0xFF1E293B, marked ? 0xFFFBBF24 : 0xFFF1F5F9);
         boolean archived = state != null && state.optBoolean("is_archived");
         archive.setIcon(archived ? R.drawable.ic_archive_restore : R.drawable.ic_archive, 0.5f, null);
         archive.setColors(0xFF1E293B, archived ? 0xFF60A5FA : 0xFFF1F5F9);

@@ -30,6 +30,9 @@ export interface ContentItem {
   // The list endpoints (library, queue, update answers) send only whether word timestamps
   // exist, never the timestamps: read it with hasWordTimings() in format.ts.
   has_word_timings?: boolean;
+  // A podcast's or video's marked stretches of transcript, { from, to } in seconds (JSONB,
+  // highlights.ts). Articles keep their marks as <mark> in html_content instead. GET /:id only.
+  highlights?: Array<{ from: number; to: number }> | null;
   tts_chunks?: string; // JSON string of TTS chunk metadata
   content_alignment?: string; // JSON string of content-to-transcript alignment data
   duration?: number;

@@ -1,6 +1,6 @@
 import { safeFetch, AUDIO_REDIRECT_HOPS } from './url-guard.js';
 import fs from 'fs/promises';
-import { createReadStream, createWriteStream } from 'fs';
+import { createWriteStream } from 'fs';
 import { pipeline } from 'stream/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -11,7 +11,6 @@ import { PROCESSING_CONFIG } from '../config/processing.js';
 import { getTempDir } from '../config/storage.js';
 import { cachePodcastAudio, evictCachedPodcastAudio, getCachedPodcastAudioSize, makeRoomOnVolume } from './podcast-cache.js';
 import { measureLoudness, saveLoudness, QUIET_BELOW } from './loudness.js';
-import { cutText, tailText } from './text-cut.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -81,8 +80,8 @@ async function withChunkRetry<T>(fn: () => Promise<T>, chunkLabel: string, maxRe
         (typeof error?.message === 'string' &&
           /connection|socket hang up|network|fetch failed|timeout|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN/i.test(error.message));
 
-      // Covers both transports: the OpenAI SDK attaches a numeric status, the DeepInfra
-      // native path throws "DeepInfra transcription HTTP <status> ..." messages.
+      // The DeepInfra native path throws "DeepInfra transcription HTTP <status> ..." messages,
+      // and a status property is checked too.
       const status = error?.status ?? error?.response?.status;
       const isCapacityError =
         status === 429 ||
@@ -177,6 +176,23 @@ function wordsFromSegments(segments: any[]): ChunkResult['words'] {
   return out;
 }
 
+// NVIDIA's Nemotron 3.5 Transcribe on DeepInfra takes the same native endpoint and answers in
+// the same shape (words with word/start/end), and ignores the Whisper-only params above
+// (tested 2026-12-10). Two differences:
+//   - "It handles recordings up to one hour" (its DeepInfra model page), so longer audio is
+//     split (maxRequestSeconds).
+//   - "On multi-speaker audio, word timestamps need <spk:N> speaker tags in the instruction or
+//     diarize", so diarize is on. Each word then carries a speaker label, unused for now.
+// By default it writes "a readable transcript without fillers": no "um" or repeated words.
+function isNemotron(model: string): boolean {
+  return /nemotron/i.test(model);
+}
+
+/** The longest audio one request may send, in seconds: Infinity when only the file size counts. */
+function maxRequestSeconds(model: string): number {
+  return isNemotron(model) ? 55 * 60 : Infinity;
+}
+
 // Call DeepInfra's native inference endpoint (NOT the OpenAI-compatible one) so the safety params
 // above are actually honored. Native response returns words as { start, end, text }; we remap
 // `text` -> `word` so the rest of the pipeline is unchanged.
@@ -185,6 +201,7 @@ async function transcribeFileDeepInfra(filePath: string, apiKey: string, model: 
   const form = new FormData();
   form.append('audio', new Blob([fileBuffer], { type: 'audio/mpeg' }), 'audio.mp3');
   for (const [key, value] of Object.entries(DEEPINFRA_WHISPER_PARAMS)) form.append(key, value);
+  if (isNemotron(model)) form.append('diarize', 'true');
 
   const url = `https://api.deepinfra.com/v1/inference/${model}`;
   const res = await globalThis.fetch(url, {
@@ -224,30 +241,11 @@ async function transcribeFileDeepInfra(filePath: string, apiKey: string, model: 
   return { text: json.text ?? '', words };
 }
 
-// Transcribe a single audio file with the right transport for the configured provider.
-// `prompt` is only used by the OpenAI-shaped path; the DeepInfra path deliberately sends no prompt
-// (condition_on_previous_text=false handles continuity, and feeding the previous chunk's tail as a
-// prompt is exactly what seeds cross-chunk loops).
-async function transcribeFile(
-  filePath: string,
-  config: TranscriptionConfig,
-  prompt: string,
-  label: string,
-): Promise<ChunkResult> {
-  if (config.kind === 'deepinfra') {
-    return withChunkRetry(() => transcribeFileDeepInfra(filePath, config.apiKey, config.model), label);
-  }
-  const transcription = await withChunkRetry(
-    () => config.client.audio.transcriptions.create({
-      file: createReadStream(filePath),
-      model: config.model,
-      response_format: 'verbose_json',
-      timestamp_granularities: ['word'],
-      prompt,
-    }),
-    label,
-  );
-  return { text: transcription.text, words: (transcription as any).words || [] };
+// Transcribe a single audio file. No prompt is sent: condition_on_previous_text=false handles
+// continuity, and feeding the previous chunk's tail as a prompt is exactly what seeds
+// cross-chunk loops.
+async function transcribeFile(filePath: string, config: TranscriptionConfig, label: string): Promise<ChunkResult> {
+  return withChunkRetry(() => transcribeFileDeepInfra(filePath, config.apiKey, config.model), label);
 }
 
 // At most this many downloaded episodes are transcribed at once. Each one holds the whole
@@ -368,7 +366,6 @@ export async function measureEpisodeLoudness(contentId: number, audioUrl: string
 export async function transcribeWithTimestamps(
   audioSource: string | Buffer,
   userId: number,
-  initialPrompt?: string,
   // A podcast episode: its download is measured for loudness and the cache copy kept in step
   // with it (settlePodcastFile). cacheHost: the host is one the cache always keeps
   // (shouldCachePodcastHost), the callers check the stored audio_url.
@@ -383,7 +380,7 @@ export async function transcribeWithTimestamps(
 
   try {
     const config = await getTranscriptionClientForUser(userId);
-    if (!config) throw new Error('No API key set. Please configure OpenAI or DeepInfra in Settings.');
+    if (!config) throw new Error('Transcripts need a DeepInfra API key. Please add one in Settings.');
 
     const model = config.model;
 
@@ -422,13 +419,13 @@ export async function transcribeWithTimestamps(
 
     let transcriptText = '';
     let allWords: any[] = [];
-    
-    // Hint for Whisper to improve accuracy.
-    // We allow a larger slice (1000 chars) for the initial prompt to capture headers/metadata.
-    let previousTranscript = initialPrompt ? cutText(initialPrompt, 1000) : '';
 
-    if (fileSizeMB > PROCESSING_CONFIG.whisper.maxFileSizeMB) {
-      console.log(`File exceeds ${PROCESSING_CONFIG.whisper.maxFileSizeMB} MB limit (${fileSizeMB.toFixed(2)} MB), splitting...`);
+    const maxSeconds = maxRequestSeconds(model);
+    const tooLong = Number.isFinite(maxSeconds) && (await getAudioDuration(audioPath)) > maxSeconds;
+    if (fileSizeMB > PROCESSING_CONFIG.whisper.maxFileSizeMB || tooLong) {
+      console.log(tooLong
+        ? `Audio is longer than ${maxSeconds / 60} minutes, the most ${model} takes at once, splitting...`
+        : `File exceeds ${PROCESSING_CONFIG.whisper.maxFileSizeMB} MB limit (${fileSizeMB.toFixed(2)} MB), splitting...`);
       const chunkFiles = await splitAudioIntoChunks(audioPath, PROCESSING_CONFIG.whisper.chunkDurationMinutes, tempFiles);
 
       let timeOffset = 0;
@@ -439,36 +436,9 @@ export async function transcribeWithTimestamps(
         const chunkDuration = await getAudioDuration(chunkFiles[i]);
         console.log(`Transcribing chunk ${i + 1}/${chunkFiles.length} (${chunkDuration.toFixed(1)}s) using model ${model}...`);
 
-        // HYBRID PROMPT STRATEGY:
-        // 1. Chunk 1: Use the full initialPrompt to establish names/context.
-        // 2. Chunk 2+: Combine the Metadata (first 600 chars) with Continuity (last 200 chars).
-        // IMPORTANT: the continuation prompt must ALWAYS be bounded. previousTranscript
-        // holds the FULL text of the previous chunk (often >10k chars for a 15-min chunk);
-        // sending it unbounded made DeepInfra's Whisper endpoint reject chunk 2+ with a
-        // bare 400 whenever initialPrompt was empty, which it always is since
-        // whisper-prompt.ts started returning '' (OpenAI silently truncates instead).
-        // OpenAI-shaped path keeps the hybrid continuity prompt; the DeepInfra native path sends
-        // NO prompt (condition_on_previous_text=false handles continuity, and feeding the previous
-        // chunk's tail is exactly what seeds cross-chunk repetition loops). previousTranscript is
-        // still tracked below because the OpenAI path's continuity depends on it.
-        let currentPrompt = '';
-        if (config.kind === 'openai') {
-          currentPrompt = previousTranscript;
-          if (i > 0) {
-            // Take the Metadata (Title, Author, Comments) from the start
-            const metadataPart = initialPrompt ? cutText(initialPrompt, 600) : '';
-            // Take the Continuity (last few sentences) from the actual previous text
-            const continuityPart = tailText(previousTranscript, 200);
-            currentPrompt = metadataPart ? `${metadataPart} ... ${continuityPart}` : continuityPart;
-          }
-        }
-
-        const { text, words } = await transcribeFile(
-          chunkFiles[i], config, currentPrompt, `Chunk ${i + 1}/${chunkFiles.length}`
-        );
+        const { text, words } = await transcribeFile(chunkFiles[i], config, `Chunk ${i + 1}/${chunkFiles.length}`);
 
         transcriptText += (i > 0 ? ' ' : '') + text;
-        previousTranscript = text;
 
         const adjustedWords = words.map((word) => ({
           ...word,
@@ -489,9 +459,7 @@ export async function transcribeWithTimestamps(
       }
 
       console.log(`Transcribing file using model ${model}...`);
-      // DeepInfra native path ignores the prompt; OpenAI path keeps the initial hint.
-      const singlePrompt = config.kind === 'openai' ? previousTranscript : '';
-      const { text, words } = await transcribeFile(fileToTranscribe, config, singlePrompt, 'Single file');
+      const { text, words } = await transcribeFile(fileToTranscribe, config, 'Single file');
 
       transcriptText = text;
       allWords = words;

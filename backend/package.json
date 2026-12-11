@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "mock": "node mock-server.mjs",
+    "mock": "node --experimental-strip-types mock-server.mjs",
     "build": "tsc && npm run copy-sql",
     "copy-sql": "copyfiles -u 1 \"src/database/**/*.sql\" dist/",
     "start": "node dist/index.js",
