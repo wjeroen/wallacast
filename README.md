@@ -137,7 +137,7 @@ This starts a small stand-in server on port 3001 that always "logs in" successfu
 ## More documentation
 
 - **For the technical deep-dive (architecture, database schema, service internals) see ARCHITECTURE.md.**
-- Tasks, bugs, and the roadmap live in **TODO.md**.
+- Tasks, bugs, and the roadmap live in a task list kept privately outside the repo.
 - The Wallabag API reference and sync details are in **wallabag-api.md**.
 
 ## License
