@@ -15,8 +15,8 @@ const VALID_SETTING_KEYS = [
   'openai_api_key',
   'deepinfra_api_key',     // NEW: DeepInfra key for cheaper audio
   'openrouter_api_key',    // NEW: OpenRouter key (one key → Claude, Gemini, Llama, ...)
-  'openai_tts_model',      // 'gpt-4o-mini-tts', 'hexgrad/Kokoro-82M'
-  'openai_tts_voice',      // 'alloy', 'af_heart', etc. (single fallback voice)
+  'openai_tts_model',      // 'hexgrad/Kokoro-82M' (a saved OpenAI model falls back to Kokoro)
+  'openai_tts_voice',      // 'am_puck', 'af_heart', etc. (single fallback voice)
   'tts_voices',            // JSON array of { model, voice }, rotate randomly between these
   'anthropic_api_key',
   'gemini_api_key',        // NEW: For image alt-text generation
@@ -41,8 +41,9 @@ const VALID_SETTING_KEYS = [
   'narration_provider', 'narration_model', 'narration_reasoning_effort',
   'alignment_same_as_narration', 'alignment_provider', 'alignment_model', 'alignment_reasoning_effort',
   'summary_same_as_narration', 'summary_provider', 'summary_model', 'summary_reasoning_effort',
-  // Transcription (Whisper): provider 'deepinfra' | 'openai'. OpenRouter was removed: its
-  // endpoint returns no word timestamps, which read-along requires (verified 2026-07-02).
+  // Transcription (Whisper on DeepInfra): transcription_model applies when the provider is
+  // 'deepinfra'. OpenAI and OpenRouter were removed: neither gives the word timestamps
+  // read-along needs (OpenAI's whisper-1 shuts down on 2027-02-26).
   'transcription_provider', 'transcription_model',
   'video_transcript_model',  // Gemini model that writes YouTube video transcripts (blank = services/video-transcript.ts default)
   'kokoro_tts_provider',     // route Kokoro TTS voices via 'deepinfra' (default) or 'openrouter'

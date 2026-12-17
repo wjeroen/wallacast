@@ -9,6 +9,7 @@
 //   - LessWrong/EA Forum LLM blocks (<div class="llm-content-block" data-model-name="X">)
 //     <-> Obsidian callout `> [!ai] X`
 //   - Tweet embeds (<blockquote class="twitter-tweet">) <-> `> [!tweet]` callout
+//   - Highlights (<mark>) <-> Obsidian's `==text==`
 //   - Tables -> GFM pipe tables, images -> ![alt](url) (standard, Obsidian-native)
 //   - Footnotes (LessWrong/EA Forum `#fnXXX`, Substack `#footnote-N`) <-> Markdown
 //     `[^n]` references and `[^n]: ...` definitions (renumbered 1..N, back-links dropped)
@@ -20,13 +21,14 @@
 
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
-import { marked } from 'marked';
+import { marked, type TokenizerAndRendererExtension } from 'marked';
 // The `.js` extensions on these relative imports are for the backend, which runs a
 // byte-identical copy of this file under Node (see the HTML parser note below). Node's
 // module loader needs the extension, Vite and TypeScript resolve it to the `.ts` file.
 import type { ContentItem, Comment } from './types.js';
 import { cleanHtml, formatDuration, sourceUrls } from './format.js';
 import { obsidianTag, typeTagFor } from './tags.js';
+import { cleanRanges, rangeIndexAt, type MarkRange } from './highlights.js';
 
 // The HTML parser behind every conversion. In the browser this is the built-in DOMParser.
 // The backend serves "Copy content" over the API by running this very file, copied byte
@@ -172,8 +174,42 @@ function buildTurndown(): TurndownService {
     },
   });
 
+  // Highlights (<mark>, see highlights.ts) -> Obsidian's ==text==, per line, with the spaces
+  // at the edges outside the markers: Obsidian shows neither `==text ==` nor a highlight
+  // across a line break.
+  td.addRule('highlight', {
+    filter: 'mark',
+    replacement: (content) =>
+      content
+        .split('\n')
+        .map((line) => {
+          const m = line.match(/^(\s*)([\s\S]*?)(\s*)$/);
+          return m && m[2] ? `${m[1]}==${m[2]}==${m[3]}` : line;
+        })
+        .join('\n'),
+  });
+
   return td;
 }
+
+// ==text== (Obsidian's highlight) -> <mark>text</mark>, the reverse of the turndown rule above
+const highlightExtension: TokenizerAndRendererExtension = {
+  name: 'highlight',
+  level: 'inline',
+  start(src: string) {
+    const i = src.indexOf('==');
+    return i < 0 ? undefined : i;
+  },
+  tokenizer(src: string) {
+    const m = /^==(?=\S)([\s\S]*?\S)==(?!=)/.exec(src);
+    if (!m) return undefined;
+    return { type: 'highlight', raw: m[0], text: m[1], tokens: this.lexer.inlineTokens(m[1]) };
+  },
+  renderer(token) {
+    return `<mark>${this.parser.parseInline(token.tokens || [])}</mark>`;
+  },
+};
+marked.use({ extensions: [highlightExtension] });
 
 // The elements that start a new block, so an anchor wrapping one cannot stay an inline link.
 const BLOCK_LEVEL_SELECTOR =
@@ -1026,7 +1062,28 @@ function clockTime(seconds: number, withHours: boolean): string {
 // whatever the frontend type annotation says. Mirror the player's robust parsing
 // (AudioPlayer.tsx parsedTranscriptWords): accept an array, a JSON string, and a
 // double-stringified JSON string.
-function timestampedTranscript(raw: unknown): string | null {
+//
+// Marked stretches (the item's highlights, see highlights.ts) come out as ==text==, closed
+// and opened again at each sentence end, so no highlight spans two paragraphs.
+function joinMarked(tokens: Array<{ text: string; marked: boolean }>): string {
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length > 0) out.push(`==${run.join(' ')}==`);
+    run = [];
+  };
+  for (const t of tokens) {
+    if (t.marked) run.push(t.text);
+    else {
+      flush();
+      out.push(t.text);
+    }
+  }
+  flush();
+  return out.join(' ');
+}
+
+function timestampedTranscript(raw: unknown, ranges: MarkRange[] = []): string | null {
   let parsed: unknown = raw;
   if (typeof parsed === 'string') {
     try {
@@ -1040,19 +1097,19 @@ function timestampedTranscript(raw: unknown): string | null {
   const words = parsed as TranscriptWord[];
 
   const sentences: Array<{ start: number; text: string }> = [];
-  let current: string[] = [];
+  let current: Array<{ text: string; marked: boolean }> = [];
   let sentenceStart = 0;
   for (const w of words) {
     const token = String(w?.word ?? '').trim();
     if (!token || !Number.isFinite(w?.start)) continue;
     if (current.length === 0) sentenceStart = w.start;
-    current.push(token);
+    current.push({ text: token, marked: ranges.length > 0 && rangeIndexAt(ranges, w.start) >= 0 });
     if (/[.!?]["')\]]?$/.test(token)) {
-      sentences.push({ start: sentenceStart, text: current.join(' ') });
+      sentences.push({ start: sentenceStart, text: joinMarked(current) });
       current = [];
     }
   }
-  if (current.length > 0) sentences.push({ start: sentenceStart, text: current.join(' ') });
+  if (current.length > 0) sentences.push({ start: sentenceStart, text: joinMarked(current) });
   if (sentences.length === 0) return null;
 
   const last = words[words.length - 1];
@@ -1109,7 +1166,7 @@ export function contentToMarkdown(item: ContentItem, comments: Comment[], opts: 
     ? [
         item.description ? htmlToMarkdown(item.description) : '',
         exportHasTranscript(item)
-          ? `## Transcript\n\n${(item.transcript_words && timestampedTranscript(item.transcript_words)) || (item.transcript || '').trim()}`
+          ? `## Transcript\n\n${(item.transcript_words && timestampedTranscript(item.transcript_words, cleanRanges(item.highlights))) || (item.transcript || '').trim()}`
           : '',
       ].filter(part => part.trim()).map(part => part.trim()).join('\n\n')
     : item.html_content

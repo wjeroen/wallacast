@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { Fragment, useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -56,6 +56,7 @@ import {
   NotebookPen,
   Podcast,
   FileText,
+  Bookmark,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { pageZoom } from '../desktop-fit';
@@ -70,6 +71,9 @@ import { TagEditor } from './TagEditor';
 import { GenerationStatus } from './GenerationStatus';
 import { collectTagCounts } from '../tags';
 import { loadCopyContentOptions } from '../copy-settings';
+import { alignmentBlocks, elementHtmlWithMarks, markedKeys } from '../marking';
+import { cleanRanges, isBlockMarked, markableBlocks, markedWordFlags, refsOf, type BlockRef } from '../highlights';
+import { speakerTurns } from '../transcript-speakers';
 import { Tag as TagIcon, Plus as PlusIcon } from 'lucide-react';
 import type { ContentItem, ContentVersion, Comment } from '../types';
 
@@ -77,6 +81,9 @@ interface TranscriptWord {
   word: string;
   start: number;
   end: number;
+  /** Set by a model that labels speakers, see transcript-speakers.ts */
+  speaker?: number;
+  part?: number;
 }
 
 interface LLMAlignmentElement {
@@ -137,6 +144,12 @@ interface FullscreenPlayerProps {
   onMinimize: () => void;
   onClose: () => void;
   onTranscriptWordClick: (wordIndex: number) => void;
+  // The timeline's bookmark button (marking.ts): null when the item cannot have marks, else
+  // whether the part playing now is marked and whether it can be (not the title, a comment)
+  markButton?: { marked: boolean; enabled: boolean } | null;
+  onToggleMark?: () => void;
+  // A double tap on a paragraph in the Content tab marks or unmarks it
+  onSetBlockMarks?: (refs: BlockRef[], marked: boolean) => void;
   onRefetch?: () => void;
   onGenerateAudio?: (regenerate: boolean) => void;
   onRemoveAudio?: () => void;
@@ -531,6 +544,9 @@ export function FullscreenPlayer({
   onMinimize,
   onClose,
   onTranscriptWordClick,
+  markButton = null,
+  onToggleMark,
+  onSetBlockMarks,
   onRefetch,
   onGenerateAudio,
   onRemoveAudio,
@@ -911,11 +927,20 @@ export function FullscreenPlayer({
     };
   }, [isLLMAlignment, parsedAlignment]);
 
+  // Highlights: the Transcript tab shows copies of the article's blocks, so their marks come
+  // from the article's own text (html_content), matched by each block's text (highlights.ts)
+  const articleMarkKeys = useMemo(() => markedKeys(content.html_content), [content.html_content]);
+  const elementBlockRefs = useMemo(
+    () => (isLLMAlignment ? alignmentBlocks(content.content_alignment)?.refs ?? null : null),
+    [isLLMAlignment, content.content_alignment]
+  );
+
   const readAlongBodyTree = useMemo(() => {
     if (!readAlongParts) return null;
     const { bodyElements, indexByEl } = readAlongParts;
     return bodyElements.map((el) => {
       const globalIndex = indexByEl.get(el)!;
+      const html = sanitizedElementHtml.get(el) ?? '';
       return (
         <div
           key={`body-${globalIndex}`}
@@ -936,11 +961,11 @@ export function FullscreenPlayer({
             onSeekRef.current(el.startTime);
           }}
         >
-          <div dangerouslySetInnerHTML={{ __html: sanitizedElementHtml.get(el) ?? '' }} />
+          <div dangerouslySetInnerHTML={{ __html: elementHtmlWithMarks(html, elementBlockRefs?.[globalIndex] ?? null, articleMarkKeys) }} />
         </div>
       );
     });
-  }, [readAlongParts, sanitizedElementHtml]);
+  }, [readAlongParts, sanitizedElementHtml, elementBlockRefs, articleMarkKeys]);
 
   const readAlongCommentsTree = useMemo(() => {
     if (!readAlongParts || readAlongParts.commentElements.length === 0) return null;
@@ -1070,22 +1095,56 @@ export function FullscreenPlayer({
   const transcriptTree = useMemo(() => {
     if (!transcriptDisplayWords || transcriptDisplayWords.length === 0) return null;
     // One delegated click handler instead of 18k closures
-    const handleWordClick = (e: React.MouseEvent<HTMLParagraphElement>) => {
+    const handleWordClick = (e: React.MouseEvent<HTMLElement>) => {
       const span = (e.target as HTMLElement).closest('span.transcript-word');
       if (!span) return;
       const index = Number(span.id.slice('word-'.length));
       if (Number.isFinite(index)) onTranscriptWordClickRef.current(index);
     };
+    const wordSpan = (index: number) => (
+      <span key={index} id={`word-${index}`} className="transcript-word">
+        {transcriptDisplayWords[index]}{' '}
+      </span>
+    );
+    // A transcript with speakers: one paragraph per turn, opened by a "Speaker 1" line.
+    // The word spans keep their indices, so the read state, marks and clicks work the same.
+    const turns = transcriptWords.length === transcriptDisplayWords.length ? speakerTurns(transcriptWords) : null;
+    if (turns) {
+      return (
+        <div className="read-along-text" onClick={handleWordClick}>
+          {turns.map((turn) => (
+            <Fragment key={turn.from}>
+              {turn.newPart && <p className="transcript-part-note">Speaker numbers start over from here, may not match previous numbers.</p>}
+              <p className="transcript-turn">
+                <span className="transcript-speaker">Speaker {turn.speaker}</span>
+                {Array.from({ length: turn.to - turn.from }, (_, k) => wordSpan(turn.from + k))}
+              </p>
+            </Fragment>
+          ))}
+        </div>
+      );
+    }
     return (
       <p className="read-along-text" onClick={handleWordClick}>
-        {transcriptDisplayWords.map((word, index) => (
-          <span key={index} id={`word-${index}`} className="transcript-word">
-            {word}{' '}
-          </span>
-        ))}
+        {transcriptDisplayWords.map((_, index) => wordSpan(index))}
       </p>
     );
-  }, [transcriptDisplayWords]);
+  }, [transcriptDisplayWords, transcriptWords]);
+
+  // Marked stretches of the transcript (highlights.ts), painted like the read state below so
+  // React never rebuilds the word spans for them. Repainted in full when the marks change or
+  // the spans are new (tab switch, item change).
+  const wordMarkFlags = useMemo(
+    () => markedWordFlags(transcriptWords, cleanRanges(content.highlights)),
+    [transcriptWords, content.highlights]
+  );
+  useEffect(() => {
+    if (activeTab !== 'read-along' || !transcriptTree) return;
+    document.querySelectorAll('span.transcript-word.marked').forEach((el) => el.classList.remove('marked'));
+    wordMarkFlags.forEach((marked, i) => {
+      if (marked) document.getElementById(`word-${i}`)?.classList.add('marked');
+    });
+  }, [wordMarkFlags, activeTab, transcriptTree]);
 
   // Paint the read state imperatively. Runs after every render; when the active
   // word hasn't moved it does a single probe and no DOM writes. Fresh spans
@@ -1776,6 +1835,17 @@ export function FullscreenPlayer({
     );
   };
 
+  // A double tap (a double click on a computer) on a paragraph of the Content tab marks it, or
+  // unmarks a marked one. The word a double click selects is let go again.
+  const handleContentDoubleTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onSetBlockMarks || !content.html_content) return;
+    const blocks = markableBlocks(e.currentTarget);
+    const index = blocks.findIndex((b) => b.contains(e.target as Node));
+    if (index < 0) return;
+    window.getSelection()?.removeAllRanges();
+    onSetBlockMarks([refsOf(blocks)[index]], !isBlockMarked(blocks[index]));
+  };
+
   const renderTabContent = () => {
     switch (activeTab) {
       case 'content':
@@ -1877,6 +1947,7 @@ export function FullscreenPlayer({
                 <div
                   className="article-content"
                   onClick={handleAnchorNav}
+                  onDoubleClick={handleContentDoubleTap}
                   dangerouslySetInnerHTML={{ __html: safeArticleBodyHtml }}
                 />
                 {parsedComments.length > 0 && (
@@ -2413,7 +2484,8 @@ export function FullscreenPlayer({
             );
           })()}
           <span className="time">{formatTime(currentTime)}</span>
-          <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
+          {/* minWidth 0: on a narrow phone the bar gets shorter, so the buttons after it fit */}
+          <div style={{ position: 'relative', flex: 1, display: 'flex', minWidth: 0 }}>
             <input
               type="range"
               min="0"
@@ -2441,6 +2513,21 @@ export function FullscreenPlayer({
             )}
           </div>
           <span className="time">{formatTime(duration)}</span>
+          {/* Highlights: marks the part playing now, filled yellow (like the star) while it is
+              marked, and a second tap unmarks it */}
+          {markButton && (
+            <button
+              type="button"
+              className={`timeline-btn mark-btn${markButton.marked ? ' marked' : ''}`}
+              onClick={onToggleMark}
+              disabled={!markButton.enabled}
+              aria-pressed={markButton.marked}
+              title={markButton.marked ? 'Remove bookmark' : 'Bookmark'}
+              aria-label={markButton.marked ? 'Remove bookmark' : 'Bookmark'}
+            >
+              <Bookmark size={16} fill={markButton.marked ? 'currentColor' : 'none'} />
+            </button>
+          )}
           {/* Most room first: full screen, cinema, focus. Focus is always last, so its button
               is in the same place for every item. */}
           {onVideoFullscreen && (

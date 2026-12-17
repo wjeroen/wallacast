@@ -1,3 +1,4 @@
+import { carryMarks } from './highlights.js';
 import { query } from '../database/db.js';
 import { WallabagService, WallabagEntry } from './wallabag-service.js';
 import { fetchArticleContent, isEAForumUrl } from './article-fetcher.js';
@@ -410,6 +411,8 @@ export async function syncFromWallabag(userId: number): Promise<SyncResult> {
                   console.error('[Wallabag Sync] Failed to snapshot version before overwrite:', err)
                 );
               }
+              // Marked paragraphs whose text did not change stay marked (services/highlights.ts)
+              const { html: syncedHtml } = carryMarks(before.rows[0]?.html_content, entry.content);
               await query(
                 `UPDATE content_items SET
                   title = $1,
@@ -429,7 +432,7 @@ export async function syncFromWallabag(userId: number): Promise<SyncResult> {
                 [
                   entry.title,
                   entry.content,
-                  entry.content,  // Store in both fields
+                  syncedHtml,  // Store in both fields (html with the kept marks)
                   starToStore,
                   archivedToStore,
                   tagsToStore,

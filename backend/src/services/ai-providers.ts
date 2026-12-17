@@ -28,96 +28,58 @@ export async function getDeepInfraClientForUser(userId: number): Promise<OpenAI 
     });
 }
 
-/**
- * INTELLIGENT ROUTER: Returns the correct client + the model id to call with.
- * - Kokoro models → DeepInfra (default), OR via OpenRouter if the user picked
- *   'openrouter' as their Kokoro TTS provider (same voices; OpenRouter lists the
- *   model under the lowercase id 'hexgrad/kokoro-82m', so we rewrite it here).
- * - OpenAI-family models → always OpenAI directly. OpenRouter does not carry the
- *   OpenAI TTS models (verified live 2026-07-02), so there is no alternate route.
- */
-// Key-aware TTS default: Kokoro's Puck voice whenever a Kokoro-capable key (DeepInfra or
-// OpenRouter) is configured, else OpenAI's gpt-4o-mini-tts with coral.
-async function defaultTTSChoice(userId: number): Promise<{ model: string; voice: string }> {
-    const hasDeepInfra = !!(await getUserSetting(userId, 'deepinfra_api_key'));
-    const hasOpenRouter = !!(await getUserSetting(userId, 'openrouter_api_key'));
-    if (hasDeepInfra || hasOpenRouter) return { model: 'hexgrad/Kokoro-82M', voice: 'am_puck' };
-    return { model: 'gpt-4o-mini-tts', voice: 'coral' };
+// TTS runs only on Kokoro-82M. OpenAI shuts down all its speech models (gpt-4o-mini-tts,
+// tts-1, tts-1-hd) on 2027-01-06, and its replacement works only on the Realtime API, so a
+// saved OpenAI voice falls back to Kokoro's Puck.
+export const DEFAULT_TTS = { model: 'hexgrad/Kokoro-82M', voice: 'am_puck' };
+
+export function isKokoroModel(model: string): boolean {
+    return model.includes('Kokoro') || model.startsWith('hexgrad/');
 }
 
+/**
+ * Returns the TTS client + the model id to call with: DeepInfra (default), OR OpenRouter if
+ * the user picked 'openrouter' as their Kokoro TTS provider (same voices; OpenRouter lists the
+ * model under the lowercase id 'hexgrad/kokoro-82m', so it is rewritten here). Falls back to
+ * whichever of the two keys exists, so Kokoro works for OpenRouter-only users. Null when the
+ * user has neither key.
+ */
 export async function getTTSClientForUser(userId: number, modelId?: string): Promise<{ client: OpenAI; model: string } | null> {
-    const model = modelId || await getUserSetting(userId, 'openai_tts_model') || (await defaultTTSChoice(userId)).model;
-
-    // Kokoro: DeepInfra (default) or OpenRouter, per the kokoro_tts_provider setting. Falls
-    // back to whichever of the two keys exists so Kokoro works for OpenRouter-only users.
-    if (model.includes('Kokoro') || model.startsWith('hexgrad/')) {
-        const kokoroProvider = (await getUserSetting(userId, 'kokoro_tts_provider')) || 'deepinfra';
-        const orKey = await getUserSetting(userId, 'openrouter_api_key');
-        // OpenRouter's /audio/speech endpoint is OpenAI-compatible but lists Kokoro under
-        // the lowercase id.
-        if (kokoroProvider === 'openrouter' && orKey) {
-            return { client: new OpenAI({ apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }), model: model.toLowerCase() };
-        }
-        const client = await getDeepInfraClientForUser(userId);
-        if (client) return { client, model };
-        if (orKey) {
-            return { client: new OpenAI({ apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }), model: model.toLowerCase() };
-        }
-        return null;
+    const model = modelId && isKokoroModel(modelId) ? modelId : DEFAULT_TTS.model;
+    const kokoroProvider = (await getUserSetting(userId, 'kokoro_tts_provider')) || 'deepinfra';
+    const orKey = await getUserSetting(userId, 'openrouter_api_key');
+    if (kokoroProvider === 'openrouter' && orKey) {
+        return { client: new OpenAI({ apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }), model: model.toLowerCase() };
     }
-
-    // OpenAI-family model: OpenAI only.
-    const client = await getOpenAIClientForUser(userId);
-    return client ? { client, model } : null;
-}
-
-/**
- * INTELLIGENT ROUTER FOR WHISPER
- * If the user has a DeepInfra key, we prefer DeepInfra for transcription (cheaper).
- * Unless they explicitly requested OpenAI (logic can be adjusted).
- */
-// Transcription config is a discriminated union so the caller knows HOW to call the model:
-//   - 'deepinfra': call DeepInfra's NATIVE inference endpoint (raw multipart POST). Only this
-//     endpoint accepts Whisper's anti-hallucination params (condition_on_previous_text, vad, ...).
-//   - 'openai': call via the OpenAI SDK (endpoint is OpenAI-shaped and does NOT accept those
-//     extra params). OpenRouter is NOT a transcription provider: its endpoint takes a JSON
-//     base64 body (not the SDK's multipart upload) and returns no word timestamps at all,
-//     which read-along requires (verified live 2026-07-02).
-export type TranscriptionConfig =
-    | { kind: 'deepinfra'; apiKey: string; model: string }
-    | { kind: 'openai'; client: OpenAI; model: string };
-
-export async function getTranscriptionClientForUser(userId: number): Promise<TranscriptionConfig | null> {
-    // Explicit per-user choice (Settings → Transcription): provider 'deepinfra' | 'openai' + model.
-    const provider = await getUserSetting(userId, 'transcription_provider');
-    const chosenModel = await getUserSetting(userId, 'transcription_model');
-
-    if (provider === 'openai') {
-        const k = await getUserSetting(userId, 'openai_api_key');
-        if (k) return { kind: 'openai', client: new OpenAI({ apiKey: k }), model: chosenModel || 'whisper-1' };
-    }
-    if (provider === 'deepinfra') {
-        const k = await getUserSetting(userId, 'deepinfra_api_key');
-        if (k) return { kind: 'deepinfra', apiKey: k, model: chosenModel || 'openai/whisper-large-v3-turbo' };
-    }
-    // Fallback (unset, or chosen provider has no key): legacy auto-routing, preferring DeepInfra (cheaper).
-    const deepInfraKey = await getUserSetting(userId, 'deepinfra_api_key');
-    if (deepInfraKey) {
-        return { kind: 'deepinfra', apiKey: deepInfraKey, model: 'openai/whisper-large-v3-turbo' };
-    }
-    const openAIKey = await getUserSetting(userId, 'openai_api_key');
-    if (openAIKey) {
-        return { kind: 'openai', client: new OpenAI({ apiKey: openAIKey }), model: 'whisper-1' };
+    const client = await getDeepInfraClientForUser(userId);
+    if (client) return { client, model };
+    if (orKey) {
+        return { client: new OpenAI({ apiKey: orKey, baseURL: 'https://openrouter.ai/api/v1' }), model: model.toLowerCase() };
     }
     return null;
 }
 
-// Legacy helper (renamed for clarity, but kept signature)
-export async function getOpenAIClientForUser(userId: number): Promise<OpenAI | null> {
-  const apiKey = await getUserSetting(userId, 'openai_api_key');
-  if (!apiKey) return null;
-  return new OpenAI({ apiKey });
+/**
+ * Transcription runs only on DeepInfra's Whisper, through its NATIVE inference endpoint (a raw
+ * multipart POST, see transcription.ts), the endpoint that returns per-word timestamps with
+ * chunk_level=word. Read-along needs those timestamps. Providers that cannot give them:
+ *   - OpenAI: only whisper-1 returns word timestamps, and it shuts down on 2027-02-26. Its
+ *     successor gpt-transcribe returns text only.
+ *   - OpenRouter: its endpoint returns no word timestamps at all (verified live 2026-07-02).
+ * Settings → Transcription picks the Whisper model, default whisper-large-v3-turbo. Null when
+ * the user has no DeepInfra key.
+ */
+export type TranscriptionConfig = { apiKey: string; model: string };
+
+export async function getTranscriptionClientForUser(userId: number): Promise<TranscriptionConfig | null> {
+    const apiKey = await getUserSetting(userId, 'deepinfra_api_key');
+    if (!apiKey) return null;
+    // A model saved while the provider was 'openai' (whisper-1) does not exist on DeepInfra.
+    const provider = await getUserSetting(userId, 'transcription_provider');
+    const chosenModel = provider === 'deepinfra' ? await getUserSetting(userId, 'transcription_model') : null;
+    return { apiKey, model: chosenModel || 'openai/whisper-large-v3-turbo' };
 }
+
 
 // ===========================================================================
 // CHAT LLM PROVIDER REGISTRY + PER-JOB ROUTING
@@ -464,16 +426,16 @@ export async function chatCreateWithRetry(
   throw lastErr;
 }
 
+// The single saved voice (openai_tts_model + openai_tts_voice, named before Kokoro existed).
+// A saved OpenAI model gets Kokoro's default, so its OpenAI voice name never reaches Kokoro.
 export async function getTTSOptionsForUser(userId: number): Promise<{ voice: string; model: string }> {
-  const savedVoice = await getUserSetting(userId, 'openai_tts_voice');
   const savedModel = await getUserSetting(userId, 'openai_tts_model');
-  const fallback = await defaultTTSChoice(userId);
-  const model = savedModel || fallback.model;
-  // The voice default follows the model family, so a Kokoro model never gets an OpenAI
-  // voice name (and vice versa).
-  const isKokoro = model.includes('Kokoro') || model.startsWith('hexgrad/');
-  const voice = savedVoice || (isKokoro ? 'am_puck' : 'coral');
-  return { voice, model };
+  if (!savedModel || !isKokoroModel(savedModel)) {
+    if (savedModel) console.log(`[TTS] Saved model '${savedModel}' is no longer offered, using ${DEFAULT_TTS.model} ${DEFAULT_TTS.voice}`);
+    return { ...DEFAULT_TTS };
+  }
+  const savedVoice = await getUserSetting(userId, 'openai_tts_voice');
+  return { model: savedModel, voice: savedVoice || DEFAULT_TTS.voice };
 }
 
 // A single selectable voice. `model` carries the provider (OpenAI vs Kokoro/DeepInfra) so a
@@ -497,25 +459,11 @@ export async function getSelectedTTSVoices(userId: number): Promise<TTSVoiceChoi
 }
 
 // Pick a random voice from the user's selected list, or null if none are usable.
-// Random (not alternating) so there's no cross-generation state to persist. Voices whose
-// provider key isn't configured are skipped so we never pick something we can't synthesize.
+// Random (not alternating) so there's no cross-generation state to persist. Only Kokoro
+// voices count: an OpenAI voice saved before they were removed can no longer be synthesized.
+// Whether a DeepInfra or OpenRouter key exists is checked by getTTSClientForUser.
 export async function pickRandomTTSVoice(userId: number): Promise<TTSVoiceChoice | null> {
-  let voices = await getSelectedTTSVoices(userId);
+  const voices = (await getSelectedTTSVoices(userId)).filter(v => isKokoroModel(v.model));
   if (voices.length === 0) return null;
-
-  const hasDeepInfra = !!(await getUserSetting(userId, 'deepinfra_api_key'));
-  const hasOpenAI = !!(await getUserSetting(userId, 'openai_api_key'));
-  // Kokoro voices are usable with a DeepInfra key OR an OpenRouter key (same voices).
-  // getTTSClientForUser serves Kokoro via OpenRouter as a fallback even when
-  // kokoro_tts_provider is unset, so an OpenRouter-only user can still synthesize them.
-  // OpenAI voices always need an OpenAI key.
-  const hasOpenRouter = !!(await getUserSetting(userId, 'openrouter_api_key'));
-  const canKokoroVoices = hasDeepInfra || hasOpenRouter;
-  voices = voices.filter(v => {
-    const isKokoro = v.model.includes('Kokoro') || v.model.startsWith('hexgrad/');
-    return isKokoro ? canKokoroVoices : hasOpenAI;
-  });
-  if (voices.length === 0) return null;
-
   return voices[Math.floor(Math.random() * voices.length)];
 }

@@ -57,19 +57,11 @@ function parseTiers(raw: string | null | undefined): SummaryTier[] {
 // A selectable voice carries its model so the list can span TTS providers.
 interface TTSVoiceChoice { model: string; voice: string; }
 
-// Catalog of voices, grouped by provider/model. Only groups whose API key is configured
-// are shown. Each voice carries its model so the rotation can span providers.
-const VOICE_CATALOG: { group: string; model: string; requiresKey: 'openai' | 'deepinfra'; note?: string; voices: { id: string; label: string }[] }[] = [
+// Catalog of voices, grouped by model. Each voice carries its model, so a rotation could span
+// models. Kokoro is the only one: OpenAI shuts down its speech models on 2027-01-06.
+const VOICE_CATALOG: { group: string; model: string; note?: string; voices: { id: string; label: string }[] }[] = [
   {
-    group: 'gpt-4o-mini-tts (OpenAI)', model: 'gpt-4o-mini-tts', requiresKey: 'openai',
-    voices: [
-      { id: 'alloy', label: 'Alloy' }, { id: 'echo', label: 'Echo' }, { id: 'fable', label: 'Fable' },
-      { id: 'onyx', label: 'Onyx' }, { id: 'nova', label: 'Nova' }, { id: 'shimmer', label: 'Shimmer' },
-      { id: 'coral', label: 'Coral' },
-    ],
-  },
-  {
-    group: 'Kokoro-82M (DeepInfra or OpenRouter)', model: 'hexgrad/Kokoro-82M', requiresKey: 'deepinfra',
+    group: 'Kokoro-82M (DeepInfra or OpenRouter)', model: 'hexgrad/Kokoro-82M',
     note: 'AF/AM = American female/male, BF/BM = British female/male',
     voices: [
       { id: 'af_heart', label: 'Heart (AF)' }, { id: 'af_bella', label: 'Bella (AF)' }, { id: 'af_nicole', label: 'Nicole (AF)' },
@@ -107,16 +99,20 @@ const CHAT_PROVIDERS: Array<{ id: string; label: string; hint: string }> = [
   { id: 'anthropic', label: 'Anthropic (Claude)', hint: 'default = claude-haiku-4-5' },
   { id: 'gemini', label: 'Google Gemini', hint: 'default = gemini-3-flash-preview' },
 ];
+// DeepInfra only: read-along needs word timestamps, which OpenAI's transcription models no
+// longer give (whisper-1 shuts down on 2027-02-26) and OpenRouter's endpoint never gave.
 const TRANSCRIPTION_PROVIDERS: Array<{ id: string; label: string; hint: string }> = [
   { id: 'deepinfra', label: 'DeepInfra', hint: 'default = openai/whisper-large-v3-turbo' },
-  { id: 'openai', label: 'OpenAI', hint: 'default = whisper-1' },
 ];
-// Quick-pick Whisper models on DeepInfra. The Model field stays free-text for anything else,
-// this dropdown just fills it in. large-v3 (full 32-layer decoder) hallucinates/loops noticeably
-// less than turbo (4 layers) on long podcasts, for about 2x the (still tiny) cost.
-const DEEPINFRA_WHISPER_PRESETS: Array<{ id: string; label: string }> = [
+// Quick-pick transcription models on DeepInfra. The Model field stays free-text for anything
+// else, this dropdown just fills it in. large-v3 (full 32-layer decoder) hallucinates/loops
+// noticeably less than turbo (4 layers) on long podcasts, for about 2x the (still tiny) cost.
+// Nemotron 3.5 Transcribe made fewer errors than Whisper in the user's tests (2026-12-01) and
+// costs $0.12 per hour, about 10x turbo.
+const DEEPINFRA_TRANSCRIPTION_PRESETS: Array<{ id: string; label: string }> = [
   { id: 'openai/whisper-large-v3-turbo', label: 'Whisper large-v3-turbo (cheaper)' },
   { id: 'openai/whisper-large-v3', label: 'Whisper large-v3 (full)' },
+  { id: 'nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B', label: 'Nemotron 3.5 Transcribe (more accurate)' },
 ];
 const chatHintFor = (provider: string) => CHAT_PROVIDERS.find(p => p.id === provider)?.hint || 'model name';
 // Effective default model per image-description provider. Used to pre-fill the model field and
@@ -324,7 +320,6 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       setPromptValues(pv);
 
       // Derive the per-job defaults from the legacy narration_llm routing (pre-fill).
-      const hasDeepInfraKey = !!loaded.deepinfra_api_key; // masked dots or real value are both truthy
       const deriveLegacy = (llm: string) => {
         if (llm === 'openai-mini' || llm === 'openai') return { provider: 'openai', model: CHAT_MODEL_DEFAULTS.openai };
         if (llm === 'deepseek') return { provider: 'deepinfra', model: 'deepseek-ai/DeepSeek-V3.2' };
@@ -343,10 +338,9 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       // Pre-fill transcription/image model fields with the effective default (the model the
       // backend actually uses when the field is blank), so they show the model in use, just as
       // the narration fields pre-fill from the legacy routing.
-      // 'openrouter' was removed as a transcription provider (its endpoint returns no word
-      // timestamps, which read-along needs), so map any old saved value to a working one.
-      const savedTransProvider = loaded.transcription_provider === 'openrouter' ? '' : loaded.transcription_provider;
-      const transProvider = savedTransProvider || (hasDeepInfraKey ? 'deepinfra' : 'openai');
+      // DeepInfra is the only transcription provider. A model saved under the removed 'openai'
+      // or 'openrouter' provider (whisper-1) does not exist there, so it is dropped.
+      const keepTransModel = !loaded.transcription_provider || loaded.transcription_provider === 'deepinfra';
       // Image provider default is key-aware (mirror of defaultImageProvider() in image-alt-text.ts).
       const defaultImageProvider = loaded.gemini_api_key ? 'gemini'
         : loaded.deepinfra_api_key ? 'deepinfra'
@@ -377,8 +371,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
         summary_provider: loaded.summary_provider || legacyNarration.provider,
         summary_model: loaded.summary_model || '',
         summary_reasoning_effort: loaded.summary_reasoning_effort || '',
-        transcription_provider: transProvider,
-        transcription_model: loaded.transcription_model || '',
+        transcription_provider: 'deepinfra',
+        transcription_model: keepTransModel ? (loaded.transcription_model || '') : '',
         video_transcript_model: loaded.video_transcript_model || '',
         kokoro_tts_provider: loaded.kokoro_tts_provider || 'deepinfra',
 
@@ -420,7 +414,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       }));
 
       setSummaryTiers(parseTiers(loaded.summary_tiers));
-      setTtsVoices(parseVoices(loaded.tts_voices));
+      // OpenAI voices saved before they were removed are dropped (the backend skips them too).
+      setTtsVoices(parseVoices(loaded.tts_voices).filter(v => VOICE_CATALOG.some(g => g.model === v.model)));
       setSpeedOptions(parseSpeedOptions(loaded.playback_speed_options));
     } catch (err) {
       setError('Failed to load settings');
@@ -1099,21 +1094,18 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
   const hasOpenAIKey = isSecretSet('openai_api_key') || !!formData.openai_api_key.trim();
   const hasDeepInfraKey = isSecretSet('deepinfra_api_key') || !!formData.deepinfra_api_key.trim();
   const hasOpenRouterKey = isSecretSet('openrouter_api_key') || !!formData.openrouter_api_key.trim();
-  // OpenAI voices need an OpenAI key (OpenRouter does not carry the OpenAI TTS models).
   // Kokoro voices are usable with either a DeepInfra key or an OpenRouter key (the "Kokoro
   // voices via" toggle just picks which one synthesizes them), so flipping it never hides them.
   const canUseKokoroVoices = hasDeepInfraKey || hasOpenRouterKey;
-  const availableVoiceGroups = VOICE_CATALOG.filter(g =>
-    g.requiresKey === 'openai' ? hasOpenAIKey : canUseKokoroVoices
-  );
+  const availableVoiceGroups = canUseKokoroVoices ? VOICE_CATALOG : [];
   const hasAnthropicKey = isSecretSet('anthropic_api_key') || !!formData.anthropic_api_key.trim();
   const hasGeminiKey = isSecretSet('gemini_api_key') || !!formData.gemini_api_key.trim();
   // Feature availability by configured keys, shown in the Account section so new users see
   // what already works and which key unlocks the rest.
   const featureAccess = [
     { name: 'Narration scripts, read-along alignment and summaries', ok: hasOpenAIKey || hasDeepInfraKey || hasOpenRouterKey || hasAnthropicKey || hasGeminiKey, needs: 'any API key' },
-    { name: 'Audio narration (TTS voices)', ok: hasOpenAIKey || canUseKokoroVoices, needs: 'an OpenAI, DeepInfra, or OpenRouter key' },
-    { name: 'Podcast transcription', ok: hasDeepInfraKey || hasOpenAIKey, needs: 'a DeepInfra or OpenAI key' },
+    { name: 'Audio narration (TTS voices)', ok: canUseKokoroVoices, needs: 'a DeepInfra or OpenRouter key' },
+    { name: 'Podcast transcription', ok: hasDeepInfraKey, needs: 'a DeepInfra key' },
     { name: 'Video transcription', ok: hasGeminiKey, needs: 'a Gemini key' },
     { name: 'Image descriptions', ok: hasDeepInfraKey || hasGeminiKey || hasOpenRouterKey || hasOpenAIKey, needs: 'a DeepInfra, OpenAI, Gemini, or OpenRouter key' },
   ];
@@ -1753,7 +1745,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
                 </button>
               )}
             </div>
-            <small className="settings-hint">Narration, read-along, summaries, TTS, podcast transcripts, image descriptions.</small>
+            <small className="settings-hint">Narration, read-along, summaries, image descriptions.</small>
           </div>
 
           <div className="form-group">
@@ -1882,7 +1874,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
 
           <div className="form-group ai-job">
             <label>Transcription</label>
-            <small className="settings-hint" style={{ marginBottom: '0.5rem' }}>Turns podcast audio into text (Whisper).</small>
+            <small className="settings-hint" style={{ marginBottom: '0.5rem' }}>Turns podcast audio into text (Whisper or Nemotron).</small>
             <div className="ai-job-fields">
               <div className="ai-field">
                 <span className="ai-field-label">Provider</span>
@@ -1894,11 +1886,11 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
                 <div className="ai-field">
                   <span className="ai-field-label">Preset</span>
                   <select
-                    value={DEEPINFRA_WHISPER_PRESETS.some(p => p.id === formData.transcription_model) ? formData.transcription_model : ''}
+                    value={DEEPINFRA_TRANSCRIPTION_PRESETS.some(p => p.id === formData.transcription_model) ? formData.transcription_model : ''}
                     onChange={(e) => { if (e.target.value) handleChange('transcription_model', e.target.value); }}
                   >
                     <option value="">Custom…</option>
-                    {DEEPINFRA_WHISPER_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                    {DEEPINFRA_TRANSCRIPTION_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                   </select>
                 </div>
               )}
@@ -1944,7 +1936,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             </div>
             {availableVoiceGroups.length === 0 ? (
               <p className="no-content" style={{ fontSize: '0.9rem', marginTop: '0.5rem' }}>
-                Add an OpenAI, OpenRouter, or DeepInfra key to choose voices.
+                Add a DeepInfra or OpenRouter key to choose voices.
               </p>
             ) : (
               <div style={{ marginTop: '0.5rem' }}>
