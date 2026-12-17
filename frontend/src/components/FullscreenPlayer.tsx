@@ -1114,7 +1114,7 @@ export function FullscreenPlayer({
         <div className="read-along-text" onClick={handleWordClick}>
           {turns.map((turn) => (
             <Fragment key={turn.from}>
-              {turn.newPart && <p className="transcript-part-note">Speaker numbers start over from here.</p>}
+              {turn.newPart && <p className="transcript-part-note">Speaker numbers start over from here, may not match previous numbers.</p>}
               <p className="transcript-turn">
                 <span className="transcript-speaker">Speaker {turn.speaker}</span>
                 {Array.from({ length: turn.to - turn.from }, (_, k) => wordSpan(turn.from + k))}
