@@ -612,13 +612,15 @@ function formatCommentsForNarration(comments: Comment[], isReply: boolean = fals
   return narration;
 }
 
-// A reply that is not a script must fail LOUDLY. Seen 2026-07-15 on a huge
+// A reply that is not a script must never be narrated. Seen 2026-07-15 on a huge
 // article: the model answered "this document is extremely long, shall I convert
-// it in parts?" and that reply was narrated verbatim into the audio. Seen
-// 2026-12-16 on a 13k-character LessWrong post: gpt-6-luna answered in 7 seconds
-// with something far too short (the reply was not logged then, now it is).
-// This error class bypasses the generic "scriptwriter failed" wrapper so the
-// error shows what the model actually sent back.
+// it in parts?" and that reply was narrated verbatim into the audio. Seen on a
+// 13k-character LessWrong post: on 2026-12-14 gpt-6-luna scripted only its first
+// quarter (the audio jumped to the comments), and on 2026-12-16 it answered in
+// 7 seconds with far less. Neither reply nor its finish_reason was logged then.
+// Such a reply gets one more try (user decision 2026-12-17), then this error,
+// which bypasses the generic "scriptwriter failed" wrapper so the error shows
+// what the model actually sent back.
 class NarrationScriptError extends Error {}
 
 // What the scriptwriter sent back: its text, why it stopped, and its refusal
@@ -640,7 +642,7 @@ function scriptReplyOf(response: any): ScriptReply {
 
 // The error for the player banner and the library card: the facts and the
 // model's own words, no guess at the cause.
-export function notAScriptMessage(reply: ScriptReply, articleChars: number, modelId: string): string {
+export function notAScriptMessage(reply: ScriptReply, articleChars: number, modelId: string, tries = 1): string {
   const quote = (t: string) => {
     const oneLine = t.replace(/\s+/g, ' ').trim();
     return oneLine.length > 300 ? `${oneLine.slice(0, 300)}...` : oneLine;
@@ -655,26 +657,34 @@ export function notAScriptMessage(reply: ScriptReply, articleChars: number, mode
   } else {
     what = `${model} sent back ${reply.text.length.toLocaleString('en-US')} characters for an article of ${articleChars.toLocaleString('en-US')}: "${quote(reply.text)}"${stopped}`;
   }
-  return reply.text.trim() ? `${what} Generation stopped, so this reply was not narrated.` : `${what} Generation stopped.`;
+  const again = tries > 1 ? ` That was its answer on try ${tries} of ${tries}.` : '';
+  return reply.text.trim() ? `${what}${again} Generation stopped, so this reply was not narrated.` : `${what}${again} Generation stopped.`;
 }
 
-// A real script is roughly as long as the input text (it's a verbatim
-// transformation); a refusal/question is a few short paragraphs. Flag output
-// that is drastically shorter than the input, when it is either tiny or reads
-// conversationally.
-function assertLooksLikeScript(reply: ScriptReply, html: string, modelId: string, partLabel: string): void {
+// Why a reply is not a usable script, or null when it is one.
+//  - The provider cut it off (finish_reason "length" or "content_filter"): it is
+//    incomplete whatever its length.
+//  - It is drastically shorter than the input, and tiny or conversational. A real
+//    script is roughly as long as the input text (it is a verbatim transformation),
+//    and a refusal or question is a few short paragraphs. A plain length ratio is
+//    not enough on its own: pages with menus and footers left in (Bloomberg,
+//    China Daily) give real scripts of 20 to 35% of the page text.
+export function notAScriptReason(reply: ScriptReply, html: string): string | null {
+  if (reply.finishReason === 'length' || reply.finishReason === 'content_filter') {
+    return `was cut off (finish_reason=${reply.finishReason})`;
+  }
   const script = reply.text;
   const inputTextLength = html.replace(/<[^>]+>/g, ' ').length;
   const conversational = /\b(would you like|shall i|do you want me|please confirm|which (one |option )?(do )?you prefer|i can do this)\b/i;
   const suspiciouslyShort = inputTextLength > 10000 && script.length < inputTextLength * 0.25;
   if (suspiciouslyShort && (script.length < 4000 || conversational.test(script))) {
-    const articleChars = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
-    console.error(`[TTS] Scriptwriter reply${partLabel} is not a script: ${script.length} characters for ${articleChars} of article text, finish_reason=${reply.finishReason ?? '-'}, refusal=${reply.refusal ? JSON.stringify(reply.refusal) : '-'}`);
-    console.error(`[TTS] === SCRIPTWRITER REPLY${partLabel} (first 4000 chars) ===`);
-    console.error(script.slice(0, 4000));
-    console.error('[TTS] === END REPLY ===');
-    throw new NarrationScriptError(notAScriptMessage(reply, articleChars, modelId));
+    return `is far too short (${script.length} characters for ${inputTextLength} of input)`;
   }
+  return null;
+}
+
+function articleTextChars(html: string): number {
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
 }
 
 // An average LONG article runs ~8-10k words, which lands around 75k characters
@@ -709,10 +719,11 @@ function splitBodyForScripting(body: any, targetChars: number): string[] {
   return chunks;
 }
 
-// One scriptwriter call over one piece of HTML, with the image-preservation
-// validation + retry and the conversational-reply guard. `part` is set when
-// the piece is one chunk of a longer article.
-async function scriptHtmlOnce(
+// The script of one piece of HTML: a scriptwriter call (requestScript), and when
+// its reply is not a usable script (notAScriptReason), one more call. A second
+// failure throws NarrationScriptError with that reply. `part` is set when the
+// piece is one chunk of a longer article.
+export async function scriptHtmlOnce(
   userId: number,
   html: string,
   openai: any,
@@ -722,6 +733,34 @@ async function scriptHtmlOnce(
   part?: { index: number; total: number }
 ): Promise<string> {
   const partLabel = part ? ` (part ${part.index + 1}/${part.total})` : '';
+  const TRIES = 2;
+  for (let attempt = 1; ; attempt++) {
+    const { reply, scriptBody } = await requestScript(userId, html, openai, modelId, extraParams, systemPrompt, partLabel, part);
+    const problem = notAScriptReason(reply, html);
+    if (!problem) return scriptBody;
+    console.error(`[TTS] Scriptwriter reply${partLabel} ${problem}, try ${attempt} of ${TRIES}, finish_reason=${reply.finishReason ?? '-'}, refusal=${reply.refusal ? JSON.stringify(reply.refusal) : '-'}`);
+    console.error(`[TTS] === SCRIPTWRITER REPLY${partLabel} (first 4000 chars) ===`);
+    console.error(reply.text.slice(0, 4000));
+    console.error('[TTS] === END REPLY ===');
+    if (attempt >= TRIES) {
+      throw new NarrationScriptError(notAScriptMessage(reply, articleTextChars(html), modelId, attempt));
+    }
+    console.warn(`[TTS] Asking ${modelId} once more${partLabel}`);
+  }
+}
+
+// One scriptwriter call over one piece of HTML, with the image-preservation
+// validation and its retry.
+async function requestScript(
+  userId: number,
+  html: string,
+  openai: any,
+  modelId: string,
+  extraParams: Record<string, any>,
+  systemPrompt: string,
+  partLabel: string,
+  part?: { index: number; total: number }
+): Promise<{ reply: ScriptReply; scriptBody: string }> {
   const partAddendum = part
     ? `\n\nIMPORTANT: You are converting PART ${part.index + 1} of ${part.total} of one long article. The converted parts will be concatenated in order. Convert ONLY the text provided below, completely and in order. Do not add any introduction, recap, transition into or out of the part, or closing remarks. Start directly with the converted content.`
     : '';
@@ -745,6 +784,7 @@ async function scriptHtmlOnce(
 
   let reply = scriptReplyOf(response);
   let scriptBody = reply.text;
+  console.log(`[TTS] Scriptwriter reply${partLabel}: ${scriptBody.length} chars, finish_reason=${reply.finishReason ?? '-'}, tokens_out=${response?.usage?.completion_tokens ?? '?'}`);
 
   // Validation and Retry
   const outputImageCount = (scriptBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
@@ -774,6 +814,7 @@ async function scriptHtmlOnce(
 
     const retryReply = scriptReplyOf(retryResponse);
     const retryBody = retryReply.text;
+    console.log(`[TTS] Scriptwriter image retry reply${partLabel}: ${retryBody.length} chars, finish_reason=${retryReply.finishReason ?? '-'}`);
     const retryImageCount = (retryBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
 
     if (retryImageCount > outputImageCount) {
@@ -795,8 +836,7 @@ async function scriptHtmlOnce(
     console.log('[TTS] ✓ Image narrations preserved correctly');
   }
 
-  assertLooksLikeScript(reply, html, modelId, partLabel);
-  return scriptBody;
+  return { reply, scriptBody };
 }
 
 async function scriptArticleForListening(userId: number, htmlContent: string, openai: any, modelId: string, extraParams: Record<string, any> = {}): Promise<string> {
