@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { Fragment, useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -73,6 +73,7 @@ import { collectTagCounts } from '../tags';
 import { loadCopyContentOptions } from '../copy-settings';
 import { alignmentBlocks, elementHtmlWithMarks, markedKeys } from '../marking';
 import { cleanRanges, isBlockMarked, markableBlocks, markedWordFlags, refsOf, type BlockRef } from '../highlights';
+import { speakerTurns } from '../transcript-speakers';
 import { Tag as TagIcon, Plus as PlusIcon } from 'lucide-react';
 import type { ContentItem, ContentVersion, Comment } from '../types';
 
@@ -80,6 +81,9 @@ interface TranscriptWord {
   word: string;
   start: number;
   end: number;
+  /** Set by a model that labels speakers, see transcript-speakers.ts */
+  speaker?: number;
+  part?: number;
 }
 
 interface LLMAlignmentElement {
@@ -1091,22 +1095,41 @@ export function FullscreenPlayer({
   const transcriptTree = useMemo(() => {
     if (!transcriptDisplayWords || transcriptDisplayWords.length === 0) return null;
     // One delegated click handler instead of 18k closures
-    const handleWordClick = (e: React.MouseEvent<HTMLParagraphElement>) => {
+    const handleWordClick = (e: React.MouseEvent<HTMLElement>) => {
       const span = (e.target as HTMLElement).closest('span.transcript-word');
       if (!span) return;
       const index = Number(span.id.slice('word-'.length));
       if (Number.isFinite(index)) onTranscriptWordClickRef.current(index);
     };
+    const wordSpan = (index: number) => (
+      <span key={index} id={`word-${index}`} className="transcript-word">
+        {transcriptDisplayWords[index]}{' '}
+      </span>
+    );
+    // A transcript with speakers: one paragraph per turn, opened by a "Speaker 1" line.
+    // The word spans keep their indices, so the read state, marks and clicks work the same.
+    const turns = transcriptWords.length === transcriptDisplayWords.length ? speakerTurns(transcriptWords) : null;
+    if (turns) {
+      return (
+        <div className="read-along-text" onClick={handleWordClick}>
+          {turns.map((turn) => (
+            <Fragment key={turn.from}>
+              {turn.newPart && <p className="transcript-part-note">Speaker numbers start over from here.</p>}
+              <p className="transcript-turn">
+                <span className="transcript-speaker">Speaker {turn.speaker}</span>
+                {Array.from({ length: turn.to - turn.from }, (_, k) => wordSpan(turn.from + k))}
+              </p>
+            </Fragment>
+          ))}
+        </div>
+      );
+    }
     return (
       <p className="read-along-text" onClick={handleWordClick}>
-        {transcriptDisplayWords.map((word, index) => (
-          <span key={index} id={`word-${index}`} className="transcript-word">
-            {word}{' '}
-          </span>
-        ))}
+        {transcriptDisplayWords.map((_, index) => wordSpan(index))}
       </p>
     );
-  }, [transcriptDisplayWords]);
+  }, [transcriptDisplayWords, transcriptWords]);
 
   // Marked stretches of the transcript (highlights.ts), painted like the read state below so
   // React never rebuilds the word spans for them. Repainted in full when the marks change or

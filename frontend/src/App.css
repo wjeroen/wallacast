@@ -1836,6 +1836,25 @@ button {
   color: var(--accent-text);
 }
 
+/* A transcript with speakers: one paragraph per turn, a "Speaker 1" line on top */
+.transcript-turn {
+  margin: 0 0 1em;
+}
+
+.transcript-speaker {
+  display: block;
+  color: var(--t3);
+  font-size: 0.8em;
+  font-weight: 600;
+}
+
+.transcript-part-note {
+  margin: 0 0 1em;
+  color: var(--t3);
+  font-size: 0.8em;
+  font-style: italic;
+}
+
 /* Comments Section */
 .comments-header {
   display: flex;

@@ -30,9 +30,8 @@ async function compressAudio(inputPath: string, outputPath: string): Promise<voi
 
 // Each chunk goes into `tempFiles` before it is written, so a split that fails halfway (a full
 // volume) still has its chunks deleted.
-async function splitAudioIntoChunks(inputPath: string, chunkDurationMinutes: number, tempFiles: string[]): Promise<string[]> {
+async function splitAudioIntoChunks(inputPath: string, chunkDurationSeconds: number, tempFiles: string[], bitrate = '64k'): Promise<string[]> {
   const duration = await getAudioDuration(inputPath);
-  const chunkDurationSeconds = chunkDurationMinutes * 60;
   const numChunks = Math.ceil(duration / chunkDurationSeconds);
   const chunkFiles: string[] = [];
   
@@ -45,7 +44,7 @@ async function splitAudioIntoChunks(inputPath: string, chunkDurationMinutes: num
         .setStartTime(startTime)
         .setDuration(chunkDurationSeconds)
         .audioChannels(1)
-        .audioBitrate('64k')
+        .audioBitrate(bitrate)
         .audioFrequency(16000)
         .format('mp3')
         .on('end', () => resolve())
@@ -106,8 +105,20 @@ async function withChunkRetry<T>(fn: () => Promise<T>, chunkLabel: string, maxRe
   throw new Error('Unreachable');
 }
 
+// One word of a transcript, as stored in transcript_words. `speaker` (0, 1, ...) is set only by a
+// model that labels speakers (Nemotron). `part` marks the first word of every part after the
+// first when a long episode is transcribed in parts: the speaker numbers of a part are its own.
+export type TranscriptWord = { word: string; start: number; end: number; speaker?: number; part?: number };
+
 // Normalized per-file transcription result (word shape matches what read-along/DB expect).
-type ChunkResult = { text: string; words: Array<{ word: string; start: number; end: number }> };
+type ChunkResult = { text: string; words: TranscriptWord[] };
+
+// DeepInfra's speaker label, "speaker_0", as the number 0. Anything else counts as no label.
+function speakerNumber(label: unknown): number | undefined {
+  if (typeof label === 'number' && Number.isInteger(label)) return label;
+  const m = typeof label === 'string' ? label.match(/(\d+)$/) : null;
+  return m ? Number(m[1]) : undefined;
+}
 
 // Params for DeepInfra's NATIVE Whisper endpoint (v1).
 //
@@ -139,8 +150,13 @@ const DEEPINFRA_WHISPER_PARAMS: Record<string, string> = {
 // Pull per-word timestamps out of a DeepInfra native response, wherever they live:
 // (1) a top-level `words` array, or (2) nested under each `segments[].words`. Word objects may use
 // `word` or `text` for the token. Returns [] if the response carries no real per-word timing.
-function extractDeepInfraWords(json: any): ChunkResult['words'] {
-  const norm = (w: any) => ({ word: w.word ?? w.text ?? '', start: Number(w.start), end: Number(w.end) });
+export function extractDeepInfraWords(json: any): ChunkResult['words'] {
+  const norm = (w: any): TranscriptWord => {
+    const word: TranscriptWord = { word: w.word ?? w.text ?? '', start: Number(w.start), end: Number(w.end) };
+    const speaker = speakerNumber(w.speaker);
+    if (speaker !== undefined) word.speaker = speaker;
+    return word;
+  };
   const valid = (w: { start: number; end: number }) => Number.isFinite(w.start) && Number.isFinite(w.end);
 
   if (Array.isArray(json?.words) && json.words.length > 0) {
@@ -169,8 +185,11 @@ function wordsFromSegments(segments: any[]): ChunkResult['words'] {
     const tokens = String(seg.text ?? '').trim().split(/\s+/).filter(Boolean);
     if (tokens.length === 0) continue;
     const per = Math.max(end - segStart, 0) / tokens.length;
+    const speaker = speakerNumber(seg.speaker);
     tokens.forEach((tok, idx) => {
-      out.push({ word: tok, start: segStart + per * idx, end: segStart + per * (idx + 1) });
+      const word: TranscriptWord = { word: tok, start: segStart + per * idx, end: segStart + per * (idx + 1) };
+      if (speaker !== undefined) word.speaker = speaker;
+      out.push(word);
     });
   }
   return out;
@@ -178,20 +197,22 @@ function wordsFromSegments(segments: any[]): ChunkResult['words'] {
 
 // NVIDIA's Nemotron 3.5 Transcribe on DeepInfra takes the same native endpoint and answers in
 // the same shape (words with word/start/end), and ignores the Whisper-only params above
-// (tested 2026-12-10). Two differences:
+// (tested 2026-12-10). Three differences:
 //   - "It handles recordings up to one hour" (its DeepInfra model page), so longer audio is
-//     split (maxRequestSeconds).
+//     split (NEMOTRON_PART_SECONDS).
 //   - "On multi-speaker audio, word timestamps need <spk:N> speaker tags in the instruction or
-//     diarize", so diarize is on. Each word then carries a speaker label, unused for now.
+//     diarize", so diarize is on. Each word then carries a speaker label "that stays the same
+//     across the whole recording", which is one request. The Transcript tab shows the labels.
+//   - Speaker labels hold only within one request, so a large file is not cut into the
+//     15-minute chunks Whisper gets: it goes as few parts of at most 55 minutes, at 48 kbps
+//     (about 20 MB for 55 minutes, under the 25 MB that DeepInfra takes). A 75-second test
+//     clip at 48 kbps gave the same speaker turns as at 64 kbps (2026-12-17).
 // By default it writes "a readable transcript without fillers": no "um" or repeated words.
 function isNemotron(model: string): boolean {
   return /nemotron/i.test(model);
 }
 
-/** The longest audio one request may send, in seconds: Infinity when only the file size counts. */
-function maxRequestSeconds(model: string): number {
-  return isNemotron(model) ? 55 * 60 : Infinity;
-}
+const NEMOTRON_PART_SECONDS = 55 * 60;
 
 // Call DeepInfra's native inference endpoint (NOT the OpenAI-compatible one) so the safety params
 // above are actually honored. Native response returns words as { start, end, text }; we remap
@@ -372,7 +393,7 @@ export async function transcribeWithTimestamps(
   podcast?: { id: number; cacheHost: boolean }
 ): Promise<{
   text: string;
-  words: Array<{ word: string; start: number; end: number }>;
+  words: TranscriptWord[];
 }> {
   // Declare outside try so finally can clean up even if transcription fails
   const tempFiles: string[] = [];
@@ -418,20 +439,39 @@ export async function transcribeWithTimestamps(
     }
 
     let transcriptText = '';
-    let allWords: any[] = [];
+    let allWords: TranscriptWord[] = [];
 
-    const maxSeconds = maxRequestSeconds(model);
-    const tooLong = Number.isFinite(maxSeconds) && (await getAudioDuration(audioPath)) > maxSeconds;
-    if (fileSizeMB > PROCESSING_CONFIG.whisper.maxFileSizeMB || tooLong) {
-      console.log(tooLong
-        ? `Audio is longer than ${maxSeconds / 60} minutes, the most ${model} takes at once, splitting...`
-        : `File exceeds ${PROCESSING_CONFIG.whisper.maxFileSizeMB} MB limit (${fileSizeMB.toFixed(2)} MB), splitting...`);
-      const chunkFiles = await splitAudioIntoChunks(audioPath, PROCESSING_CONFIG.whisper.chunkDurationMinutes, tempFiles);
+    // Nemotron: the fewest parts of at most 55 minutes, of equal length, at 48 kbps (see
+    // isNemotron). A small file under 55 minutes goes as it is.
+    let parts: { seconds: number; bitrate: string; reason: string } | null = null;
+    if (isNemotron(model)) {
+      const duration = await getAudioDuration(audioPath);
+      const count = Math.ceil(duration / NEMOTRON_PART_SECONDS);
+      // An unknown duration (0) leaves the file whole: it is sent as it is, or compressed below
+      if (duration > 0 && (count > 1 || fileSizeMB > PROCESSING_CONFIG.whisper.compressionThresholdMB)) {
+        parts = {
+          seconds: Math.ceil(duration / count) + 1,
+          bitrate: '48k',
+          reason: count > 1
+            ? `Audio is longer than ${NEMOTRON_PART_SECONDS / 60} minutes, the most ${model} takes at once, splitting into ${count} parts...`
+            : `File is ${fileSizeMB.toFixed(2)} MB, re-encoding it at 48 kbps in one part...`,
+        };
+      }
+    } else if (fileSizeMB > PROCESSING_CONFIG.whisper.maxFileSizeMB) {
+      parts = {
+        seconds: PROCESSING_CONFIG.whisper.chunkDurationMinutes * 60,
+        bitrate: '64k',
+        reason: `File exceeds ${PROCESSING_CONFIG.whisper.maxFileSizeMB} MB limit (${fileSizeMB.toFixed(2)} MB), splitting...`,
+      };
+    }
+    if (parts) {
+      console.log(parts.reason);
+      const chunkFiles = await splitAudioIntoChunks(audioPath, parts.seconds, tempFiles, parts.bitrate);
 
       let timeOffset = 0;
       for (let i = 0; i < chunkFiles.length; i++) {
-        // Get actual chunk duration instead of assuming hardcoded 900s.
-        // FFmpeg splitting may not produce exactly chunkDurationMinutes * 60
+        // Get the actual chunk duration instead of assuming parts.seconds:
+        // FFmpeg splitting may not produce exactly that length
         // due to MP3 frame alignment at the split boundary.
         const chunkDuration = await getAudioDuration(chunkFiles[i]);
         console.log(`Transcribing chunk ${i + 1}/${chunkFiles.length} (${chunkDuration.toFixed(1)}s) using model ${model}...`);
@@ -440,11 +480,16 @@ export async function transcribeWithTimestamps(
 
         transcriptText += (i > 0 ? ' ' : '') + text;
 
-        const adjustedWords = words.map((word) => ({
+        const adjustedWords: TranscriptWord[] = words.map((word) => ({
           ...word,
           start: word.start + timeOffset,
           end: word.end + timeOffset,
         }));
+        // The speaker numbers of each part are its own, so the first word of a later part says
+        // where they start over
+        if (i > 0 && adjustedWords.length > 0 && adjustedWords.some((w) => w.speaker !== undefined)) {
+          adjustedWords[0].part = i;
+        }
         allWords.push(...adjustedWords);
         timeOffset += chunkDuration;
       }

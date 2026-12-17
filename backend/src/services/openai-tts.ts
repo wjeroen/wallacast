@@ -612,24 +612,68 @@ function formatCommentsForNarration(comments: Comment[], isReply: boolean = fals
   return narration;
 }
 
-// A conversational reply instead of a script must fail LOUDLY. Seen 2026-07-15
-// on a huge article: the model answered "this document is extremely long, shall
-// I convert it in parts?" and that reply was narrated verbatim into the audio.
-// This error class bypasses the htmlToNarrationText fallback so the generation
-// fails with a clear message instead of producing garbage audio.
+// A reply that is not a script must fail LOUDLY. Seen 2026-07-15 on a huge
+// article: the model answered "this document is extremely long, shall I convert
+// it in parts?" and that reply was narrated verbatim into the audio. Seen
+// 2026-12-16 on a 13k-character LessWrong post: gpt-6-luna answered in 7 seconds
+// with something far too short (the reply was not logged then, now it is).
+// This error class bypasses the generic "scriptwriter failed" wrapper so the
+// error shows what the model actually sent back.
 class NarrationScriptError extends Error {}
+
+// What the scriptwriter sent back: its text, why it stopped, and its refusal
+// (OpenAI fills `refusal` instead of the text when the model declines).
+interface ScriptReply {
+  text: string;
+  finishReason?: string | null;
+  refusal?: string | null;
+}
+
+function scriptReplyOf(response: any): ScriptReply {
+  const choice = response?.choices?.[0];
+  return {
+    text: choice?.message?.content || '',
+    finishReason: choice?.finish_reason ?? null,
+    refusal: choice?.message?.refusal || null,
+  };
+}
+
+// The error for the player banner and the library card: the facts and the
+// model's own words, no guess at the cause.
+export function notAScriptMessage(reply: ScriptReply, articleChars: number, modelId: string): string {
+  const quote = (t: string) => {
+    const oneLine = t.replace(/\s+/g, ' ').trim();
+    return oneLine.length > 300 ? `${oneLine.slice(0, 300)}...` : oneLine;
+  };
+  const stopped = reply.finishReason && reply.finishReason !== 'stop' ? ` It stopped with "${reply.finishReason}".` : '';
+  const model = `The narration model (${modelId})`;
+  let what: string;
+  if (reply.refusal) {
+    what = `${model} refused to write the script: "${quote(reply.refusal)}"`;
+  } else if (!reply.text.trim()) {
+    what = `${model} sent back an empty reply.${stopped}`;
+  } else {
+    what = `${model} sent back ${reply.text.length.toLocaleString('en-US')} characters for an article of ${articleChars.toLocaleString('en-US')}: "${quote(reply.text)}"${stopped}`;
+  }
+  return reply.text.trim() ? `${what} Generation stopped, so this reply was not narrated.` : `${what} Generation stopped.`;
+}
 
 // A real script is roughly as long as the input text (it's a verbatim
 // transformation); a refusal/question is a few short paragraphs. Flag output
 // that is drastically shorter than the input, when it is either tiny or reads
 // conversationally.
-function assertLooksLikeScript(script: string, inputTextLength: number): void {
+function assertLooksLikeScript(reply: ScriptReply, html: string, modelId: string, partLabel: string): void {
+  const script = reply.text;
+  const inputTextLength = html.replace(/<[^>]+>/g, ' ').length;
   const conversational = /\b(would you like|shall i|do you want me|please confirm|which (one |option )?(do )?you prefer|i can do this)\b/i;
   const suspiciouslyShort = inputTextLength > 10000 && script.length < inputTextLength * 0.25;
   if (suspiciouslyShort && (script.length < 4000 || conversational.test(script))) {
-    throw new NarrationScriptError(
-      'The narration model replied conversationally instead of producing the script (it likely balked at the article length). Generation was stopped so the reply would not be narrated. Try again.'
-    );
+    const articleChars = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
+    console.error(`[TTS] Scriptwriter reply${partLabel} is not a script: ${script.length} characters for ${articleChars} of article text, finish_reason=${reply.finishReason ?? '-'}, refusal=${reply.refusal ? JSON.stringify(reply.refusal) : '-'}`);
+    console.error(`[TTS] === SCRIPTWRITER REPLY${partLabel} (first 4000 chars) ===`);
+    console.error(script.slice(0, 4000));
+    console.error('[TTS] === END REPLY ===');
+    throw new NarrationScriptError(notAScriptMessage(reply, articleChars, modelId));
   }
 }
 
@@ -684,7 +728,6 @@ async function scriptHtmlOnce(
 
   const inputImageCount = (html.match(/An image is displayed showing.*?\./gs) || []).length;
   console.log(`[TTS] Input HTML${partLabel} contains ${inputImageCount} image narration(s)`);
-  const inputTextLength = html.replace(/<[^>]+>/g, ' ').length;
 
   const response = await openai.chat.completions.create({
     model: modelId,
@@ -700,7 +743,8 @@ async function scriptHtmlOnce(
     ],
   });
 
-  let scriptBody = response.choices[0]?.message?.content || '';
+  let reply = scriptReplyOf(response);
+  let scriptBody = reply.text;
 
   // Validation and Retry
   const outputImageCount = (scriptBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
@@ -728,16 +772,19 @@ async function scriptHtmlOnce(
       ],
     });
 
-    const retryBody = retryResponse.choices[0]?.message?.content || '';
+    const retryReply = scriptReplyOf(retryResponse);
+    const retryBody = retryReply.text;
     const retryImageCount = (retryBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
 
     if (retryImageCount > outputImageCount) {
       console.log(`[TTS] ✅ Retry succeeded: ${retryImageCount} image(s) preserved`);
+      reply = retryReply;
       scriptBody = retryBody;
     } else {
       console.error(`[TTS] ❌ Retry failed: only ${retryImageCount} image(s)`);
       // Use retry body anyway if it's not worse
       if (retryImageCount >= outputImageCount) {
+        reply = retryReply;
         scriptBody = retryBody;
       }
     }
@@ -748,7 +795,7 @@ async function scriptHtmlOnce(
     console.log('[TTS] ✓ Image narrations preserved correctly');
   }
 
-  assertLooksLikeScript(scriptBody, inputTextLength);
+  assertLooksLikeScript(reply, html, modelId, partLabel);
   return scriptBody;
 }
 

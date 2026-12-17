@@ -82,6 +82,7 @@ interface GraphQLResponse {
           displayName: string;
           slug: string;
         } | null;
+        coauthors?: Array<{ displayName: string; slug: string } | null> | null;
         pageUrl: string;
       } | null;
     };
@@ -156,6 +157,7 @@ async function fetchForumMagnumPost(url: string, isEAForum: boolean): Promise<Ar
           voteCount
           extendedScore
           user { displayName slug }
+          coauthors { displayName slug }
           pageUrl
         }
       }
@@ -247,13 +249,19 @@ async function fetchForumMagnumPost(url: string, isEAForum: boolean): Promise<Ar
   stripInlineColors(dom.window.document.body);
   stripLayoutStyles(dom.window.document.body);
   normalizeTweetEmbeds(dom.window.document.body);
+  // A post with co-authors names them all, in the order the forum shows them:
+  // "emmakrentz, Emma Rafkin, TomTaylor"
+  const authors = [post.user, ...(post.coauthors || [])]
+    .map((u) => u?.displayName?.trim())
+    .filter((name): name is string => !!name);
+  const author = authors.length > 0 ? [...new Set(authors)].join(', ') : '[deleted]';
   return {
     title: post.title,
     content: dom.window.document.body.textContent || '',
     html: post.htmlBody,
     cleaned_html: dom.window.document.body.innerHTML,
-    author: post.user?.displayName || '[deleted]',
-    byline: post.user?.displayName || '[deleted]',
+    author,
+    byline: author,
     site_name: isEAForum ? 'EA Forum' : 'LessWrong',
     published_date: post.postedAt,
     karma: post.baseScore,
