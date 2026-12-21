@@ -2147,9 +2147,11 @@ router.post('/:id/refetch', async (req, res) => {
         if (carried > 0) console.log(`Refetch: ${carried} marked paragraph(s) of article ${id} kept their mark`);
 
         // A refetch keeps the title, which the user may have changed. Only an X post still under
-        // X's own "Name (@handle) on X" takes the title the fetch gives now: its first words.
+        // a title from X's own page takes the title the fetch gives now (its first words, or an X
+        // Article's title): "Name (@handle) on X", or "X" from the page x.com answered with when
+        // the post itself was not read (December 2026).
         const oldTitle = String(before.rows[0]?.title || '');
-        const newTitle = isXPostUrl(url) && /\(@[A-Za-z0-9_]+\) on X$/.test(oldTitle) && articleData.title && articleData.title !== oldTitle
+        const newTitle = isXPostUrl(url) && (/\(@[A-Za-z0-9_]+\) on X$/.test(oldTitle) || oldTitle === 'X') && articleData.title && articleData.title !== oldTitle
           ? articleData.title
           : null;
 

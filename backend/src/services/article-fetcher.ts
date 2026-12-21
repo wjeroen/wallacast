@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom';
 import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch } from './url-guard.js';
 import { markdownToHtml, setHtmlParser } from '../shared/markdown.js';
 import { renewingHtmlParser } from './html-parser.js';
-import { isXPostUrl, xPostContent, xArticleTitle } from './x-post.js';
+import { isXPostUrl, xPostContent, xArticleTitle, xStatusApiUrl, xStatusFromApi, type FxStatus } from './x-post.js';
 
 // --- EA Forum domain handling ---
 // The EA Forum runs a bot-friendly mirror at forum-bots.effectivealtruism.org. We rewrite
@@ -1779,6 +1779,17 @@ export function hasNoText(html: string): boolean {
 }
 
 /**
+ * True when a short page only says that it needs JavaScript. x.com answers a fetch without a
+ * browser with "JavaScript is not available." and a few links (15 KB, 330 characters of text,
+ * seen 2026-12-21), which was stored as an empty article titled "X". An article page with a
+ * <noscript> note holds far more text than 1,500 characters.
+ */
+export function asksForJavaScript(html: string): boolean {
+  const text = visiblePageText(html.replace(/<head[\s\S]*?<\/head>/i, ' '));
+  return text.length < 1500 && /javascript is (not available|disabled|required)|(please )?(enable|turn on) javascript|requires javascript/i.test(text);
+}
+
+/**
  * The continue link of DPG Media's cookie consent page, or null for any other page. DPG sites
  * (hln.be, demorgen.be, humo.be, ad.nl, volkskrant.nl and more) redirect a visitor without the
  * consent cookie to myprivacy.dpgmedia.be, whose script sends the browser on to
@@ -2237,6 +2248,35 @@ async function fetchPastBotWall(
   throw noCopyError(url, wall, archivePhPreview);
 }
 
+/**
+ * An X post or X Article from FxTwitter's API (api.fxtwitter.com, an open-source service that
+ * reads X for link previews), or null when it fails, so the caller fetches x.com itself. Since
+ * 2026-12 (first seen 21/12) x.com answers a fetch without a browser with its "JavaScript is not
+ * available" page. Only the post's number leaves Wallacast.
+ */
+async function readXStatus(url: string): Promise<FxStatus | null> {
+  const apiUrl = xStatusApiUrl(url);
+  if (!apiUrl) return null;
+  try {
+    const res = await safeFetch(apiUrl, { headers: { 'User-Agent': 'Wallacast', Accept: 'application/json' } }, 3, 20_000);
+    if (!res.ok) {
+      console.log(`[Fetcher] FxTwitter answered HTTP ${res.status}, fetching x.com itself`);
+      return null;
+    }
+    const data: any = await res.json();
+    const status = data?.status;
+    if (!status?.id || !status?.author?.screen_name) {
+      console.log(`[Fetcher] FxTwitter answered without a post (code ${data?.code ?? '?'}), fetching x.com itself`);
+      return null;
+    }
+    console.log(`[Fetcher] X post ${status.id} by @${status.author.screen_name} from FxTwitter`);
+    return status as FxStatus;
+  } catch (error: any) {
+    console.log(`[Fetcher] FxTwitter failed (${error?.message || error}), fetching x.com itself`);
+    return null;
+  }
+}
+
 export async function fetchArticleContent(url: string, onProgress: FetchProgress = () => {}): Promise<ArticleContent> {
   console.log(`[Fetcher] Fetching article from: ${url}`);
   // Other copies of the page are only tried until this moment (see fetchPastBotWall)
@@ -2258,8 +2298,11 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
 
   // --- STANDARD SCRAPER for all other sites (including Substack) ---
   try {
-    console.log('[Fetcher] Using simple fetch for standard scraping');
-    const response = await safeFetch(url);
+    // An X post or X Article comes from FxTwitter's API (see readXStatus). Without it, x.com
+    // itself is fetched, which now answers with its "JavaScript is not available" page.
+    const xStatus = isXPostUrl(url) ? await readXStatus(url) : null;
+    if (!xStatus) console.log('[Fetcher] Using simple fetch for standard scraping');
+    const response = xStatus ? null : await safeFetch(url);
 
     // The address the page is read as: the article's own, or the archive.ph snapshot's when the
     // bot-wall routes ended there (see fetchPastBotWall).
@@ -2282,10 +2325,10 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
         console.log(`[Fetcher] HTTP ${status} but the page is a login form`);
         return pastBotWall('login');
       }
-      if (hasNoText(page) && !isSubstackPage(page)) {
+      if ((hasNoText(page) || asksForJavaScript(page)) && !isSubstackPage(page)) {
         // A consent page that could not be passed, or a page built entirely by scripts. Not a
         // Substack page: a note can carry its text in the page data only.
-        console.log(`[Fetcher] HTTP ${status} but the page has no text`);
+        console.log(`[Fetcher] HTTP ${status} but the page has no text${hasNoText(page) ? '' : ', it only asks for JavaScript'}`);
         return pastBotWall('no text');
       }
       if (/isAccessibleForFree/i.test(page)) {
@@ -2302,7 +2345,10 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     };
 
     let html: string;
-    if (response.ok) {
+    if (!response) {
+      // The X status from the API: an empty page, read by xStatusFromApi below
+      html = '<!DOCTYPE html><html><head></head><body></body></html>';
+    } else if (response.ok) {
       html = await response.text();
       // DPG Media's cookie consent page (hln.be, demorgen.be) stands in for the article until
       // its continue link is followed with the cookie it sets (see dpgPrivacyGateCallback).
@@ -2401,10 +2447,13 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     const note = isSubstack ? substackNote(html, doc, url) : null;
 
     // An X post brings its own text, author, date and title, in the shape of an article (see
-    // x-post.ts). An X Article goes the normal way, under its own title.
-    const xPost = !note && isXPostUrl(url) ? xPostContent(doc, url) : null;
-    const xTitle = xPost?.title || (isXPostUrl(url) ? xArticleTitle(doc) : '');
-    if (xPost) console.log(`[Fetcher] X post read as an article: "${xPost.title || ''}" by ${xPost.author || '?'}`);
+    // x-post.ts). An X Article from the API comes under its own title. On X's own page, an X
+    // Article goes the normal way, under its own title.
+    const xPost = xStatus
+      ? xStatusFromApi(doc, xStatus)
+      : !note && isXPostUrl(url) ? xPostContent(doc, url) : null;
+    const xTitle = xPost?.title || (isXPostUrl(url) && !xStatus ? xArticleTitle(doc) : '');
+    if (xPost) console.log(`[Fetcher] X ${xStatus?.article ? 'Article' : 'post'} read as an article${xStatus ? ' (FxTwitter)' : ''}: "${xPost.title || ''}" by ${xPost.author || '?'}`);
 
     // Extract metadata from meta tags
     const title =
@@ -2462,6 +2511,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
 
     // --- ADDED IMAGE EXTRACTION HERE ---
     let leadImageUrl =
+      xPost?.leadImage ||
       doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
       doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content') ||
       undefined;

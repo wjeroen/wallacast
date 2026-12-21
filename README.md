@@ -59,7 +59,7 @@ Taken with the mock backend (see [Previewing the UI without a database](#preview
 | Transcription | Whisper or Nemotron 3.5 Transcribe via DeepInfra (per-user API key). Nemotron also labels the speakers in the Transcript tab |
 | Narration / alignment / summary LLMs | Per-feature provider + model choice (OpenAI, DeepInfra, OpenRouter, Anthropic, Gemini) |
 | Image descriptions | Gemini, DeepInfra, OpenAI, or OpenRouter vision (optional, per-user key) |
-| Article fetching | GraphQL for EA Forum/LessWrong, Substack comment extraction, standard scraper elsewhere |
+| Article fetching | GraphQL for EA Forum/LessWrong, Substack comment extraction, X posts through FxTwitter's API, standard scraper elsewhere |
 | Audio processing | FFmpeg (24kHz mono, 64kbps MP3, optimized for speech) |
 | RSS/Atom parsing | Custom parser for podcasts and newsletters |
 | Deployment | Railway (backend, frontend, PostgreSQL as separate services) |

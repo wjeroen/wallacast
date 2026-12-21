@@ -1,10 +1,13 @@
 // Tests services/x-post.ts on a small page built like X's own post page (seen 2026-12-08): the
 // post in an <article> with a "text-lead" text box, a quoted post inside it, a reply below it,
-// and the read-along blocks and narration that follow from the result.
+// and the read-along blocks and narration that follow from the result. Then the same post and
+// an X Article from FxTwitter's API (xStatusFromApi), and the check that x.com's "JavaScript is
+// not available" page counts as a page without text. No network.
 // Run: node_modules/.bin/tsx scripts/test-x-post.mts
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { xPostContent, xPostTitle, xArticleTitle, isXPostHtml, isXPostUrl } from '../src/services/x-post.js';
+import { xPostContent, xPostTitle, xArticleTitle, isXPostHtml, isXPostUrl, xStatusApiUrl, xStatusFromApi } from '../src/services/x-post.js';
+import { asksForJavaScript } from '../src/services/article-fetcher.js';
 import { extractContentElements } from '../src/services/llm-alignment.js';
 import { buildNarrationIntro } from '../src/services/openai-tts.js';
 
@@ -83,5 +86,107 @@ assert.equal(xArticleTitle(doc), '');
 assert.equal(xPostContent(new JSDOM('<html><body><p>Nothing</p></body></html>').window.document as unknown as Document, URL), null);
 assert.ok(isXPostUrl('https://twitter.com/a_b/status/1?s=20'));
 assert.ok(!isXPostUrl('https://x.com/a_b'));
+
+// --- FxTwitter's API (xStatusFromApi), shaped like its answers of 2026-12-21 ---
+assert.equal(xStatusApiUrl('https://x.com/SomeOne/status/111?s=20'), 'https://api.fxtwitter.com/2/status/111');
+assert.equal(xStatusApiUrl('https://example.com/a'), null);
+const emptyDoc = () => new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>').window.document as unknown as Document;
+
+// A post with an emoji, a link, a mention, a hashtag and a photo link at the end. The photo
+// facet's indices count code points, so they sit one place early: the link is found by its
+// address instead.
+const apiText = 'Read 🧵 https://t.co/AbC1 by @Other #AISafety\n\nNext paragraph. https://t.co/PiC2';
+const apiPost = xStatusFromApi(emptyDoc(), {
+  id: '444',
+  raw_text: {
+    text: apiText,
+    facets: [
+      { type: 'url', indices: [7, 25], original: 'https://t.co/AbC1', replacement: 'https://example.com/full/path', display: 'example.com/full…' },
+      { type: 'media', indices: [63, 80], original: 'https://t.co/PiC2' },
+    ],
+  },
+  author: { name: 'Some One', screen_name: 'SomeOne', avatar_url: 'https://pbs.twimg.com/profile_images/1/abc_200x200.jpg' },
+  created_timestamp: Date.UTC(2026, 10, 25, 18, 22) / 1000,
+  views: 10_735_434,
+  media: { all: [{ type: 'photo', url: 'https://pbs.twimg.com/media/PHOTO1.jpg?name=orig' }, { type: 'video', url: 'https://video.twimg.com/v.mp4', thumbnail_url: 'https://pbs.twimg.com/amplify_video_thumb/9/img/still.jpg' }] },
+  quote: {
+    id: '222',
+    raw_text: { text: 'The quoted text.' },
+    author: { name: 'Quoted Name', screen_name: 'quoted' },
+    created_timestamp: Date.UTC(2026, 10, 24) / 1000,
+  },
+})!;
+assert.ok(apiPost, 'the API post is read');
+const apiHtml = apiPost.content.innerHTML;
+assert.ok(isXPostHtml(apiHtml), 'same author row as a post read from the page');
+const apiParas = Array.from(apiPost.content.querySelectorAll(':scope > p:not([class])'));
+assert.equal(apiParas.length, 2);
+const apiLinks = Array.from(apiParas[0].querySelectorAll('a')).map(a => [a.getAttribute('href'), a.textContent]);
+assert.deepEqual(apiLinks, [['https://example.com/full/path', 'example.com/full…'], ['https://x.com/Other', '@Other'], ['https://x.com/hashtag/AISafety', '#AISafety']]);
+assert.equal(apiParas[1].textContent, 'Next paragraph.', 'the photo link is left out');
+assert.deepEqual(Array.from(apiPost.content.querySelectorAll('figure.x-post-media img')).map(i => [i.getAttribute('src'), i.getAttribute('alt')]),
+  [['https://pbs.twimg.com/media/PHOTO1.jpg?name=large', ''], ['https://pbs.twimg.com/amplify_video_thumb/9/img/still.jpg', 'Video still']]);
+const apiCard = apiPost.content.querySelector('blockquote.twitter-tweet')!;
+assert.equal(apiCard.querySelector('.tweet-author')?.textContent, 'Quoted Name @quoted');
+assert.equal(apiCard.querySelector('.tweet-footer a')?.getAttribute('href'), 'https://x.com/quoted/status/222');
+assert.equal(apiCard.querySelector('.tweet-footer a')?.textContent, 'Nov 24, 2026');
+assert.equal(apiPost.content.querySelector('.x-post-meta')?.textContent, '6:22 PM · Nov 25, 2026 · 10.7M views');
+assert.equal(apiPost.publishedDate, '2026-11-25T18:22:00.000Z');
+assert.equal(apiPost.author, 'Some One');
+assert.equal(apiPost.title, 'Read 🧵 by @Other #AISafety Next paragraph');
+assert.equal(apiPost.leadImage, 'https://pbs.twimg.com/media/PHOTO1.jpg?name=large');
+
+// A long post: its photo facet points into the middle of the text, which must stay whole
+const notePost = xStatusFromApi(emptyDoc(), {
+  id: '555', raw_text: { text: 'The whole text stays.', facets: [{ type: 'media', indices: [4, 9], original: 'https://t.co/Gone' }] },
+  author: { name: 'A', screen_name: 'a' },
+})!;
+assert.equal(notePost.content.querySelector('p:not([class])')?.textContent, 'The whole text stays.');
+// Nothing to read, or no author: the caller fetches x.com itself
+assert.equal(xStatusFromApi(emptyDoc(), { id: '1', raw_text: { text: ' ' }, author: { screen_name: 'a' } }), null);
+assert.equal(xStatusFromApi(emptyDoc(), { id: '1', raw_text: { text: 'Text' } }), null);
+
+// An X Article: its title, cover, headings, a list with a link and bold text, a picture
+const art = xStatusFromApi(emptyDoc(), {
+  id: '666',
+  author: { name: 'Writer', screen_name: 'writer' },
+  created_timestamp: Date.UTC(2026, 10, 26) / 1000,
+  article: {
+    title: 'A Long Article',
+    created_at: '2026-11-26T16:54:57.000Z',
+    cover_media: { media_id: 'c1', media_info: { __typename: 'ApiImage', original_img_url: 'https://pbs.twimg.com/media/COVER.jpg' } },
+    content: {
+      blocks: [
+        { type: 'unstyled', text: 'First 🙂 paragraph with a link.', entityRanges: [{ offset: 25, length: 4, key: 0 }], inlineStyleRanges: [{ offset: 0, length: 5, style: 'Bold' }] },
+        { type: 'header-one', text: 'A heading' },
+        { type: 'ordered-list-item', text: 'One' },
+        { type: 'ordered-list-item', text: 'Two' },
+        { type: 'atomic', text: ' ', entityRanges: [{ offset: 0, length: 1, key: 1 }] },
+        { type: 'unstyled', text: '' },
+      ],
+      entityMap: [
+        { key: '0', value: { type: 'LINK', data: { url: 'https://example.com/' } } },
+        { key: '1', value: { type: 'MEDIA', data: { mediaItems: [{ mediaId: 'm1' }] } } },
+      ],
+    },
+    media_entities: [{ media_id: 'm1', media_info: { __typename: 'ApiImage', original_img_url: 'https://pbs.twimg.com/media/INLINE.jpg' } }],
+  },
+})!;
+assert.equal(art.title, 'A Long Article');
+assert.equal(art.author, 'Writer');
+assert.equal(art.publishedDate, '2026-11-26T16:54:57.000Z');
+assert.equal(art.leadImage, 'https://pbs.twimg.com/media/COVER.jpg');
+assert.ok(!isXPostHtml(art.content.innerHTML), 'an X Article keeps its title: no author row');
+assert.deepEqual(Array.from(art.content.children).map(el => el.tagName.toLowerCase()), ['figure', 'p', 'h2', 'ol', 'figure']);
+assert.equal(art.content.querySelector('p')?.innerHTML, '<strong>First</strong> 🙂 paragraph with a <a href="https://example.com/">link</a>.', 'offsets count code points');
+assert.equal(art.content.querySelectorAll('ol li').length, 2);
+assert.equal(art.content.querySelectorAll('figure img')[1]?.getAttribute('src'), 'https://pbs.twimg.com/media/INLINE.jpg');
+
+// x.com's answer to a fetch without a browser counts as a page without text, a normal page
+// with a <noscript> note does not
+const xShell = '<html><head><title>X</title></head><body><div class="errorContainer"><h1>JavaScript is not available.</h1><p>We’ve detected that JavaScript is disabled in this browser. Please enable JavaScript or switch to a supported browser to continue using x.com.</p><a href="https://help.x.com">Help Center</a></div></body></html>';
+assert.ok(asksForJavaScript(xShell));
+assert.ok(!asksForJavaScript(`<html><body><noscript>Please enable JavaScript.</noscript><p>${'Article text. '.repeat(200)}</p><p>This site works best when you enable JavaScript.</p></body></html>`));
+assert.ok(!asksForJavaScript('<html><body><p>A short page about the JavaScript language.</p></body></html>'));
 
 console.log('test-x-post: all checks passed');
