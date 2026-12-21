@@ -55,7 +55,7 @@ import {
   parseSubstackPreloads,
   removePageLeftovers,
 } from '../src/services/article-fetcher.js';
-import { newestArchiveCopy } from '../src/services/url-guard.js';
+import { newestArchiveCopy, newestArchiveCopyIn, ArchivePhBlockedError } from '../src/services/url-guard.js';
 
 // --- 0. JSON-LD author fallback ----------------------------------------------------
 const ld = (json: string) =>
@@ -478,6 +478,14 @@ const dir = process.argv[2];
     'a single copy is both first and last'
   );
   assert.equal(newestArchiveCopy('<https://a.be/x>; rel="original"'), null, 'a timemap without copies gives none');
+  // Since 2026-12 archive.ph answers its timemap with its CAPTCHA page or "Too Many Requests",
+  // both with HTTP 200 (a home connection, 21/12). Neither may read as "no copy"
+  assert.equal(newestArchiveCopyIn(timemap), 'https://archive.ph/20260203192713/https://www.hln.be/binnenland/x~adfc0aaa/', 'a timemap still gives its newest copy');
+  assert.equal(newestArchiveCopyIn('<https://a.be/x>; rel="original"'), null, 'and a timemap without copies none');
+  const captchaPage = '<html><head><title>archive.ph</title></head><body><h2>One more step</h2><p>Please complete the security check to access</p><p>Why do I have to complete a CAPTCHA?</p></body></html>';
+  assert.throws(() => newestArchiveCopyIn(captchaPage), (e: unknown) => e instanceof ArchivePhBlockedError, 'the CAPTCHA page is archive.ph blocking us');
+  assert.throws(() => newestArchiveCopyIn('<h1>Too Many Requests</h1>    '), /Too Many Requests/, '"Too Many Requests" is an error');
+  assert.ok(!(((): unknown => { try { newestArchiveCopyIn('Too Many Requests'); } catch (e) { return e; } })() instanceof ArchivePhBlockedError), 'but not a block');
   console.log('✅ Paid previews without a selector, and archive.ph timemaps');
 }
 
@@ -520,6 +528,11 @@ const dir = process.argv[2];
   const noCopy = noCopyError(knack, 'login', false);
   assert.equal(noCopy.message, 'This article is behind a login, and no other copy of the article could be found.', 'without a copy the message stays');
   assert.equal(noCopy.archiveSubmitUrl, archiveSubmitUrl(knack), 'and offers the archive link');
+  const wsj = 'https://www.wsj.com/tech/ai/openai-reverses-summer-safety-shake-up-after-researcher-clashes-0773f45a';
+  const blocked = noCopyError(wsj, 'bot check', false, true);
+  assert.equal(blocked.message, "This site blocks automated reading with a bot check, and no other copy of the article could be found. archive.ph blocks Wallacast's server with a CAPTCHA.", "archive.ph's CAPTCHA is named");
+  assert.equal(blocked.archiveSubmitUrl, null, 'and no archive link is offered, since a new copy could not be read either');
+  assert.equal(noCopyError(wsj, 'paywall', false, true).message, "This article is behind a paywall, and no copy with the full text could be found. archive.ph blocks Wallacast's server with a CAPTCHA.", 'also for a paywall');
   console.log('✅ Teaser copies, and the error without an archive link');
 }
 

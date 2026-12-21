@@ -1,6 +1,6 @@
 import { gotScraping } from 'got-scraping';
 import { JSDOM } from 'jsdom';
-import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch } from './url-guard.js';
+import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch, ArchivePhBlockedError, ARCHIVE_PH_CAPTCHA } from './url-guard.js';
 import { markdownToHtml, setHtmlParser } from '../shared/markdown.js';
 import { renewingHtmlParser } from './html-parser.js';
 import { isXPostUrl, xPostContent, xArticleTitle, xStatusApis, xStatusFromAnswer, xStatusFromApi, type FxStatus } from './x-post.js';
@@ -2044,9 +2044,12 @@ export function copyProblem(html: string, wall: Wall, previewChars = 0): { reaso
  * The error when no source has the article. When archive.ph's copy was only a preview, a new
  * copy would very likely be the same, so the error says that instead of offering the archive
  * link. Knack sends the text of a paid article only to subscribers: in a real browser without a
- * subscription its paid part is empty (2026-10-07), so no archive gets it either.
+ * subscription its paid part is empty (2026-10-07), so no archive gets it either. When archive.ph
+ * showed its CAPTCHA (`archivePhBlocked`), the error says so and offers no archive link, because
+ * Wallacast could not read a copy made now either. The link comes back by itself when archive.ph
+ * answers again.
  */
-export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean): ArticleUnavailableError {
+export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean, archivePhBlocked = false): ArticleUnavailableError {
   // An archive link itself: archive.ph and archive.is answer a server with a captcha (Railway,
   // 2026-12-19 and 21) or "Too Many Requests" (a home connection, 2026-12-21), and an archive
   // copy of an archive copy would not help, so no archive link is offered
@@ -2065,6 +2068,9 @@ export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean):
     return new ArticleUnavailableError(`${reason}, and archive.ph's copy holds only a preview of the article.${knack}`, url, false);
   }
   const copy = wall === 'paywall' ? 'no copy with the full text could be found' : 'no other copy of the article could be found';
+  if (archivePhBlocked) {
+    return new ArticleUnavailableError(`${reason}, and ${copy}. archive.ph blocks Wallacast's server with a CAPTCHA.`, url, false);
+  }
   return new ArticleUnavailableError(`${reason}, and ${copy}.`, url);
 }
 
@@ -2104,8 +2110,10 @@ async function fetchPastBotWall(
   deadline = Infinity
 ): Promise<{ html: string; pageUrl: string }> {
   const tried: string[] = [];
-  // Set when archive.ph's copy is only a preview, so the error offers no archive link
+  // Set when archive.ph's copy is only a preview, or archive.ph shows its CAPTCHA, so the
+  // error offers no archive link
   let archivePhPreview = false;
+  let archivePhBlocked = false;
   onProgress(WALL_PROGRESS[wall]);
   // Why a copy is no good, or null when it is
   const unusable = (html: string): string | null => copyProblem(html, wall, previewChars)?.reason ?? null;
@@ -2179,6 +2187,7 @@ async function fetchPastBotWall(
     console.log('[Fetcher] Trying the newest archive.ph copy');
     const search = await archiveSearches().archivePh;
     if (!search.ok) {
+      if (search.error instanceof ArchivePhBlockedError) archivePhBlocked = true;
       console.log(`[Fetcher] archive.ph failed: ${search.error.message}`);
       tried.push(`archive.ph: ${search.error.message}`);
       return null;
@@ -2194,6 +2203,7 @@ async function fetchPastBotWall(
       const copy = await archiveTodayCopyFetch(copyUrl);
       if (!/id="CONTENT"/.test(copy.html)) {
         // The snapshot box isArchiveSnapshot() looks for, checked here without a second parse
+        if (ARCHIVE_PH_CAPTCHA.test(copy.html)) archivePhBlocked = true;
         const pageTitle = (copy.html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim().slice(0, 80);
         console.log(`[Fetcher] archive.ph answered "${pageTitle}" instead of a snapshot`);
         tried.push(`archive.ph: "${pageTitle}" instead of a snapshot`);
@@ -2254,7 +2264,7 @@ async function fetchPastBotWall(
   }
 
   console.log(`[Fetcher] No way past the ${wall}: ${tried.join(' | ')}`);
-  throw noCopyError(url, wall, archivePhPreview);
+  throw noCopyError(url, wall, archivePhPreview, archivePhBlocked);
 }
 
 /**
