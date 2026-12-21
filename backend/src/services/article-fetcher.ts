@@ -1750,7 +1750,9 @@ const BOT_CHECK_TITLE = /^(just a moment|attention required|verifying you are hu
  * challenge, its older "Attention Required!" block page, DataDome's "Please enable JS and
  * disable any ad blocker" page (wsj.com answers our requests with it and HTTP 401, seen
  * 2026-10-06), AWS WAF's "Human Verification" captcha (knack.be answers with it and HTTP 405,
- * 2026-10-07), and similar walls. Such a page has almost no visible text. Most normal pages
+ * 2026-10-07), the "One more step: please complete the security check" captcha (archive.ph and
+ * archive.is answer Railway with it and HTTP 200, titled "archive.ph": on 2026-12-19 it was
+ * saved as an article), and similar walls. Such a page has almost no visible text. Most normal pages
  * behind Cloudflare also load its challenge-platform script, so that script alone never counts,
  * only a short page with a bot-check title or text.
  */
@@ -1759,7 +1761,7 @@ export function isBotCheckPage(html: string): boolean {
   const text = visiblePageText(html);
   if (text.length > 3000) return false;
   return BOT_CHECK_TITLE.test(title)
-    || /enable javascript and cookies to continue|verifying you are human|checking if the site connection is secure|checking your browser before accessing|please enable js and disable any ad blocker/i.test(text);
+    || /enable javascript and cookies to continue|verifying you are human|checking if the site connection is secure|checking your browser before accessing|please enable js and disable any ad blocker|please complete the security check|why do i have to complete a captcha/i.test(text);
 }
 
 /**
@@ -2045,6 +2047,13 @@ export function copyProblem(html: string, wall: Wall, previewChars = 0): { reaso
  * subscription its paid part is empty (2026-10-07), so no archive gets it either.
  */
 export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean): ArticleUnavailableError {
+  // An archive link itself: archive.ph and archive.is answer a server with a captcha (Railway,
+  // 2026-12-19 and 21) or "Too Many Requests" (a home connection, 2026-12-21), and an archive
+  // copy of an archive copy would not help, so no archive link is offered
+  if (isArchiveMirrorUrl(url)) {
+    const why = wall === 'bot check' ? "asks Wallacast's server to solve a CAPTCHA" : "did not show this copy to Wallacast's server";
+    return new ArticleUnavailableError(`The archive ${why}, and no other copy of it could be found.`, url, false);
+  }
   const reason = wall === 'login' ? 'This article is behind a login'
     : wall === 'no text' ? 'This page has no article text'
       : wall === 'paywall' ? 'This article is behind a paywall'

@@ -426,6 +426,18 @@ const dir = process.argv[2];
   const captcha = '<!DOCTYPE html><html lang="en"><head><title>Human Verification</title>'
     + '<script src="https://x.token.awswaf.com/challenge.js"></script></head><body><div id="captcha-container"></div></body></html>';
   assert.equal(isBotCheckPage(captcha), true, "AWS WAF's Human Verification captcha is a bot check");
+  // archive.ph's answer to Railway (2026-12-19 and 21), HTTP 200 under the title "archive.ph"
+  const archiveCaptcha = '<!DOCTYPE html><html><head><title>archive.ph</title></head><body><h1>One more step</h1>'
+    + '<h2>Please complete the security check to access</h2><div class="g-recaptcha"></div>'
+    + '<h2>Why do I have to complete a CAPTCHA?</h2><p>Completing the CAPTCHA proves you are a human and gives you temporary access to the web property.</p>'
+    + '<h2>What can I do to prevent this in the future?</h2><p>If you are on a personal connection, like at home, you can run an anti-virus scan on your device to make sure it is not infected with malware.</p></body></html>';
+  assert.equal(isBotCheckPage(archiveCaptcha), true, "archive.ph's \"One more step\" captcha is a bot check");
+  const archiveError = noCopyError('https://archive.ph/eU1Yy', 'bot check', false);
+  assert.match(archiveError.message, /^The archive asks Wallacast's server to solve a CAPTCHA/, 'an archive link names the archive');
+  assert.equal(archiveError.archiveSubmitUrl, null, 'and offers no archive copy of an archive copy');
+  // From a home connection archive.ph answered "Too Many Requests" with HTTP 200 (2026-12-21)
+  assert.equal(hasNoText('<html><body>Too Many Requests</body></html>'), true, 'a "Too Many Requests" answer has no text');
+  assert.equal(noCopyError('https://archive.is/eU1Yy', 'no text', false).message, "The archive did not show this copy to Wallacast's server, and no other copy of it could be found.");
 
   assert.equal(archiveSubmitUrl(article), 'https://archive.ph/?run=1&url=' + encodeURIComponent(article), 'the archive.ph link carries the address');
   console.log('✅ Consent gates, login forms, captchas and empty pages');
