@@ -6,7 +6,7 @@
 // Run: node_modules/.bin/tsx scripts/test-x-post.mts
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { xPostContent, xPostTitle, xArticleTitle, isXPostHtml, isXPostUrl, xStatusApiUrl, xStatusFromApi } from '../src/services/x-post.js';
+import { xPostContent, xPostTitle, xArticleTitle, isXPostHtml, isXPostUrl, xStatusApis, xStatusFromAnswer, xStatusFromApi } from '../src/services/x-post.js';
 import { asksForJavaScript } from '../src/services/article-fetcher.js';
 import { extractContentElements } from '../src/services/llm-alignment.js';
 import { buildNarrationIntro } from '../src/services/openai-tts.js';
@@ -88,8 +88,8 @@ assert.ok(isXPostUrl('https://twitter.com/a_b/status/1?s=20'));
 assert.ok(!isXPostUrl('https://x.com/a_b'));
 
 // --- FxTwitter's API (xStatusFromApi), shaped like its answers of 2026-12-21 ---
-assert.equal(xStatusApiUrl('https://x.com/SomeOne/status/111?s=20'), 'https://api.fxtwitter.com/2/status/111');
-assert.equal(xStatusApiUrl('https://example.com/a'), null);
+assert.deepEqual(xStatusApis('https://x.com/SomeOne/status/111?s=20').map(a => a.url), ['https://api.fxtwitter.com/2/status/111', 'https://api.vxtwitter.com/SomeOne/status/111']);
+assert.deepEqual(xStatusApis('https://example.com/a'), []);
 const emptyDoc = () => new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>').window.document as unknown as Document;
 
 // A post with an emoji, a link, a mention, a hashtag and a photo link at the end. The photo
@@ -135,6 +135,27 @@ assert.equal(apiPost.publishedDate, '2026-11-25T18:22:00.000Z');
 assert.equal(apiPost.author, 'Some One');
 assert.equal(apiPost.title, 'Read 🧵 by @Other #AISafety Next paragraph');
 assert.equal(apiPost.leadImage, 'https://pbs.twimg.com/media/PHOTO1.jpg?name=large');
+
+// vxTwitter, the second service: its own names, full web addresses in the text, no views. An X
+// Article from it holds only the first lines, so it counts as no answer.
+assert.equal(xStatusFromAnswer('FxTwitter', { code: 404, message: 'NOT_FOUND' }), null);
+assert.equal(xStatusFromAnswer('FxTwitter', { code: 200, status: { id: '1', author: { screen_name: 'a' } } })?.id, '1');
+assert.equal(xStatusFromAnswer('vxTwitter', { tweetID: '7', user_screen_name: 'a', text: 'x', article: { title: 'T', preview_text: 'First lines' } }), null);
+const vx = xStatusFromAnswer('vxTwitter', {
+  tweetID: '777', user_name: 'Vee Ex', user_screen_name: 'veeex', user_profile_image_url: 'https://pbs.twimg.com/profile_images/2/v_normal.jpg',
+  text: 'See https://example.com/a/very/long/path/to/a/page (source). Ask @Other', date_epoch: Date.UTC(2026, 11, 16, 21, 12) / 1000,
+  media_extended: [{ type: 'image', url: 'https://pbs.twimg.com/media/VXPHOTO.jpg', thumbnail_url: 'https://pbs.twimg.com/media/VXPHOTO.jpg' }],
+  qrt: { tweetID: '888', user_name: 'Q', user_screen_name: 'q', text: 'Quoted.', date_epoch: Date.UTC(2026, 11, 15) / 1000, media_extended: [] },
+})!;
+const vxPost = xStatusFromApi(emptyDoc(), vx)!;
+const vxLink = vxPost.content.querySelector('p:not([class]) a')!;
+assert.equal(vxLink.getAttribute('href'), 'https://example.com/a/very/long/path/to/a/page');
+assert.equal(vxLink.textContent, 'example.com/a/very/long/path/…');
+assert.ok(vxPost.content.querySelector('p:not([class])')!.textContent!.endsWith('… (source). Ask @Other'), 'the bracket after the address stays text');
+assert.equal(vxPost.content.querySelector('figure.x-post-media img')?.getAttribute('src'), 'https://pbs.twimg.com/media/VXPHOTO.jpg?name=large');
+assert.equal(vxPost.content.querySelector('.x-post-avatar')?.getAttribute('src'), 'https://pbs.twimg.com/profile_images/2/v_x96.jpg');
+assert.equal(vxPost.content.querySelector('.x-post-meta')?.textContent, '9:12 PM · Dec 16, 2026', 'no views from vxTwitter');
+assert.equal(vxPost.content.querySelector('blockquote.twitter-tweet .tweet-footer a')?.getAttribute('href'), 'https://x.com/q/status/888');
 
 // A long post: its photo facet points into the middle of the text, which must stay whole
 const notePost = xStatusFromApi(emptyDoc(), {

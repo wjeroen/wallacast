@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom';
 import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch } from './url-guard.js';
 import { markdownToHtml, setHtmlParser } from '../shared/markdown.js';
 import { renewingHtmlParser } from './html-parser.js';
-import { isXPostUrl, xPostContent, xArticleTitle, xStatusApiUrl, xStatusFromApi, type FxStatus } from './x-post.js';
+import { isXPostUrl, xPostContent, xArticleTitle, xStatusApis, xStatusFromAnswer, xStatusFromApi, type FxStatus } from './x-post.js';
 
 // --- EA Forum domain handling ---
 // The EA Forum runs a bot-friendly mirror at forum-bots.effectivealtruism.org. We rewrite
@@ -2249,32 +2249,37 @@ async function fetchPastBotWall(
 }
 
 /**
- * An X post or X Article from FxTwitter's API (api.fxtwitter.com, an open-source service that
- * reads X for link previews), or null when it fails, so the caller fetches x.com itself. Since
- * 2026-12 (first seen 21/12) x.com answers a fetch without a browser with its "JavaScript is not
- * available" page. Only the post's number leaves Wallacast.
+ * An X post or X Article from the post services (xStatusApis: FxTwitter, then vxTwitter), or
+ * null when both fail, so the caller fetches x.com itself. Since 2026-12 (first seen 21/12)
+ * x.com answers a fetch without a browser with its "JavaScript is not available" page. Each
+ * service gets a second try a second later, as in the vault's "Tweet to admonition", except
+ * after a 404 (no such post).
  */
 async function readXStatus(url: string): Promise<FxStatus | null> {
-  const apiUrl = xStatusApiUrl(url);
-  if (!apiUrl) return null;
-  try {
-    const res = await safeFetch(apiUrl, { headers: { 'User-Agent': 'Wallacast', Accept: 'application/json' } }, 3, 20_000);
-    if (!res.ok) {
-      console.log(`[Fetcher] FxTwitter answered HTTP ${res.status}, fetching x.com itself`);
-      return null;
+  for (const api of xStatusApis(url)) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt > 1) await new Promise(resolve => setTimeout(resolve, 1000));
+      try {
+        const res = await safeFetch(api.url, { headers: { 'User-Agent': 'Wallacast', Accept: 'application/json' } }, 3, 10_000);
+        if (!res.ok) {
+          console.log(`[Fetcher] ${api.name} answered HTTP ${res.status} (try ${attempt})`);
+          if (res.status === 404) break;
+          continue;
+        }
+        const status = xStatusFromAnswer(api.name, await res.json());
+        if (status) {
+          console.log(`[Fetcher] X post ${status.id} by @${status.author?.screen_name} from ${api.name}`);
+          return status;
+        }
+        console.log(`[Fetcher] ${api.name} answered without a usable post (try ${attempt})`);
+        break;
+      } catch (error: any) {
+        console.log(`[Fetcher] ${api.name} failed (try ${attempt}): ${error?.message || error}`);
+      }
     }
-    const data: any = await res.json();
-    const status = data?.status;
-    if (!status?.id || !status?.author?.screen_name) {
-      console.log(`[Fetcher] FxTwitter answered without a post (code ${data?.code ?? '?'}), fetching x.com itself`);
-      return null;
-    }
-    console.log(`[Fetcher] X post ${status.id} by @${status.author.screen_name} from FxTwitter`);
-    return status as FxStatus;
-  } catch (error: any) {
-    console.log(`[Fetcher] FxTwitter failed (${error?.message || error}), fetching x.com itself`);
-    return null;
   }
+  console.log('[Fetcher] No post service answered, fetching x.com itself');
+  return null;
 }
 
 export async function fetchArticleContent(url: string, onProgress: FetchProgress = () => {}): Promise<ArticleContent> {
@@ -2298,7 +2303,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
 
   // --- STANDARD SCRAPER for all other sites (including Substack) ---
   try {
-    // An X post or X Article comes from FxTwitter's API (see readXStatus). Without it, x.com
+    // An X post or X Article comes from a post service (see readXStatus). Without one, x.com
     // itself is fetched, which now answers with its "JavaScript is not available" page.
     const xStatus = isXPostUrl(url) ? await readXStatus(url) : null;
     if (!xStatus) console.log('[Fetcher] Using simple fetch for standard scraping');
@@ -2453,7 +2458,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
       ? xStatusFromApi(doc, xStatus)
       : !note && isXPostUrl(url) ? xPostContent(doc, url) : null;
     const xTitle = xPost?.title || (isXPostUrl(url) && !xStatus ? xArticleTitle(doc) : '');
-    if (xPost) console.log(`[Fetcher] X ${xStatus?.article ? 'Article' : 'post'} read as an article${xStatus ? ' (FxTwitter)' : ''}: "${xPost.title || ''}" by ${xPost.author || '?'}`);
+    if (xPost) console.log(`[Fetcher] X ${xStatus?.article ? 'Article' : 'post'} read as an article${xStatus ? ' (post service)' : ' (X page)'}: "${xPost.title || ''}" by ${xPost.author || '?'}`);
 
     // Extract metadata from meta tags
     const title =

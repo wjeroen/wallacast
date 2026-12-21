@@ -6,11 +6,12 @@
  * boxes inside boxes with the text in one <div>, so the read-along found no paragraph in it.
  *
  * Two sources give the same result (buildXPost):
- *  - FxTwitter's API (xStatusFromApi), the first choice. Since 2026-12 (first seen on 21/12)
- *    x.com answers a fetch without a browser with its "JavaScript is not available" page, which
- *    holds no post. The API also brings an X Article (a long post with its own title) as
- *    blocks, which become headings, paragraphs, lists and pictures under the article's title.
- *  - X's own post page (xPostContent), when the API fails. X answered a plain fetch with the
+ *  - A post service (xStatusFromApi): FxTwitter's API, else vxTwitter's (xStatusApis), the
+ *    first choice. Since 2026-12 (first seen on 21/12) x.com answers a fetch without a browser
+ *    with its "JavaScript is not available" page, which holds no post. FxTwitter also brings an
+ *    X Article (a long post with its own title) as blocks, which become headings, paragraphs,
+ *    lists and pictures under the article's title.
+ *  - X's own post page (xPostContent), when both services fail. X answered a plain fetch with the
  *    post page already built until 2026-12-18. The post shown large is the one in the
  *    address: its text box has the class "text-lead", replies below it have "text-body". A
  *    quoted post sits inside the post's own <article>, with a link to its own status. An X
@@ -439,10 +440,50 @@ interface DraftEntity {
   data?: { url?: string; mediaItems?: { mediaId?: string }[]; tweetId?: string; markdown?: string };
 }
 
-/** FxTwitter's API address for an X status address, or null for any other address */
-export function xStatusApiUrl(url: string): string | null {
+/**
+ * The services asked for an X status, in order, as the vault's "Tweet to admonition" asks them:
+ * FxTwitter's API v2, then vxTwitter's. Both are open-source services that read X for link
+ * previews. Only the handle and the post's number are sent. Empty for any other address.
+ */
+export function xStatusApis(url: string): { name: 'FxTwitter' | 'vxTwitter'; url: string }[] {
   const m = url.match(RE_STATUS_URL);
-  return m ? `https://api.fxtwitter.com/2/status/${m[2]}` : null;
+  if (!m) return [];
+  return [
+    { name: 'FxTwitter', url: `https://api.fxtwitter.com/2/status/${m[2]}` },
+    { name: 'vxTwitter', url: `https://api.vxtwitter.com/${m[1]}/status/${m[2]}` },
+  ];
+}
+
+/**
+ * A service's answer as a status, or null when it holds no post. FxTwitter answers
+ * `{ code, status }`. vxTwitter answers the post itself with other names, and without views:
+ * its text has the full web addresses (a long post can lose its links) and no photo links. Of
+ * an X Article, vxTwitter gives only the title and the first lines, so that answer counts as
+ * none: a part of an article is never stored as the article.
+ */
+export function xStatusFromAnswer(service: 'FxTwitter' | 'vxTwitter', data: any): FxStatus | null {
+  if (service === 'FxTwitter') {
+    const status = data?.status;
+    return status?.id && status?.author?.screen_name ? status as FxStatus : null;
+  }
+  return fromVxTwitter(data);
+}
+
+function fromVxTwitter(d: any): FxStatus | null {
+  if (!d?.tweetID || !d?.user_screen_name || d.article) return null;
+  return {
+    id: String(d.tweetID),
+    raw_text: { text: String(d.text || '') },
+    author: { name: d.user_name || '', screen_name: d.user_screen_name, avatar_url: d.user_profile_image_url || '' },
+    created_timestamp: typeof d.date_epoch === 'number' ? d.date_epoch : undefined,
+    views: null,
+    media: {
+      all: (Array.isArray(d.media_extended) ? d.media_extended : []).map((m: any) => (
+        m?.type === 'image' ? { type: 'photo', url: m.url } : { type: 'video', thumbnail_url: m?.thumbnail_url }
+      )),
+    },
+    quote: d.qrt ? fromVxTwitter(d.qrt) : null,
+  };
 }
 
 /** "6:22 PM · Nov 25, 2026" in UTC, the way X's page showed the time to Wallacast's server */
@@ -463,6 +504,12 @@ function dateOf(seconds: number): string {
 function viewsOf(views: number | null | undefined): string {
   if (typeof views !== 'number' || !(views >= 0)) return '';
   return new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 }).format(views);
+}
+
+/** A web address the way X shows it: without "https://" and "www.", cut after 30 characters */
+function shortAddress(url: string): string {
+  const bare = url.replace(/^https?:\/\/(www\.)?/i, '');
+  return bare.length > 30 ? `${bare.slice(0, 29)}\u2026` : bare;
 }
 
 /**
@@ -496,9 +543,11 @@ function apiParagraphs(doc: Document, status: FxStatus): HTMLElement[] {
     box.appendChild(doc.createTextNode(part.slice(at)));
   };
   let at = 0;
-  for (const m of text.matchAll(/https?:\/\/t\.co\/\w+/g)) {
+  for (const m of text.matchAll(/https?:\/\/\S+/g)) {
     const start = m.index ?? 0;
-    const facet = facets.find(f => f.original === m[0]);
+    // A full address (vxTwitter writes them out) ends before closing punctuation
+    const address = /^https?:\/\/t\.co\//.test(m[0]) ? m[0].match(/^https?:\/\/t\.co\/\w+/)![0] : m[0].replace(/[).,!?;:'"\u2019\u201d]+$/, '');
+    const facet = facets.find(f => f.original === address);
     let before = text.slice(at, start);
     if (facet?.type === 'media') {
       // The photo or video itself shows below the text
@@ -508,12 +557,13 @@ function apiParagraphs(doc: Document, status: FxStatus): HTMLElement[] {
       addText(before);
       const a = doc.createElement('a');
       // paragraphsOf takes a link's full address from its title, as on X's page
-      a.setAttribute('href', m[0]);
-      if (facet?.replacement) a.setAttribute('title', facet.replacement);
-      a.textContent = facet?.display || facet?.replacement || m[0];
+      a.setAttribute('href', address);
+      const full = facet?.replacement || (/^https?:\/\/t\.co\//.test(address) ? '' : address);
+      if (full) a.setAttribute('title', full);
+      a.textContent = facet?.display || (full ? shortAddress(full) : address);
       box.appendChild(a);
     }
-    at = start + m[0].length;
+    at = start + address.length;
   }
   addText(text.slice(at));
   return paragraphsOf(doc, box);
@@ -529,7 +579,7 @@ function apiMedia(status: FxStatus): string[] {
   const seen = new Set<string>();
   return all
     // The large copy, as X's page showed it: the original can be a PNG of several MB
-    .map(src => src.replace(/([?&])name=orig\b/, '$1name=large'))
+    .map(src => /^https:\/\/pbs\.twimg\.com\/media\/[^?]+$/.test(src) ? `${src}?name=large` : src.replace(/([?&])name=orig\b/, '$1name=large'))
     .filter(src => RE_MEDIA.test(src) && !seen.has(src.split('?')[0]) && seen.add(src.split('?')[0]));
 }
 
