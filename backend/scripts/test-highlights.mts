@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 const hl = await import('../src/shared/highlights.ts');
-const { setHtmlMarks, carryMarks } = await import('../src/services/highlights.ts');
+const { setHtmlMarks, carryMarks, bookmarkTexts } = await import('../src/services/highlights.ts');
 const md = await import('../src/shared/markdown.ts');
 md.setHtmlParser(new new JSDOM('').window.DOMParser());
 
@@ -119,5 +119,19 @@ console.log('✅ ranges: sentence span with its limits, merge, find, remove, cle
   assert.ok(out.includes('Hello there. ==This is marked.== Not this.'), out);
 }
 console.log('✅ markdown: <mark> <-> ==text==, transcript marks in Copy content');
+
+// ---- 7. the bookmarks the library's filter shows -----------------------------------------
+{
+  const html = '<p>Plain</p><p class="lead">\n<mark>One <em>two</em><br>three</mark></p><p>Some <mark>words</mark></p>'
+    + '<p><mark class="site">Marked by the site</mark></p><ul><li><mark>Item</mark></li><li>Other</li></ul>'
+    + '<ul><li><mark>Outer</mark><ul><li>Inner</li></ul></li></ul><table><tr><td><mark>Cell &amp; more</mark></td></tr></table>'
+    + '<p><mark>Half</mark> marked</p><P><mark>Capital tag</mark></P>';
+  assert.deepEqual(bookmarkTexts(html), ['One two three', 'Item', 'Cell & more', 'Capital tag']);
+  assert.deepEqual(bookmarkTexts('<p>No marks</p>'), []);
+  const article = '<h2>Title</h2><p>First.</p><blockquote><p>Quote.</p></blockquote><pre>a  b</pre>';
+  const all = hl.refsOf(hl.markableBlocks(root(article)));
+  assert.deepEqual(bookmarkTexts(setHtmlMarks(article, all, true).html), all.map((r) => r.text), 'every kind of block the button marks');
+}
+console.log('✅ bookmarks: whole marked blocks only, not the website\'s own marks');
 
 console.log('\nAll highlight checks passed.');

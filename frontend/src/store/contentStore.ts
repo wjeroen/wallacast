@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 import { contentAPI } from '../api';
-import type { ContentItem } from '../types';
+import type { ContentItem, ItemBookmark } from '../types';
 import { hasAudioBadge, hasWordTimings } from '../format';
 
-// Library filter model: content type × five combinable facet rows plus a
+// Library filter model: content type × seven combinable facet rows plus a
 // search query. Shared with queueStore so "Up next" matches the library view.
 export type TypeFilter = 'all' | 'articles' | 'texts' | 'podcasts' | 'videos';
 
@@ -17,6 +17,7 @@ export interface FacetFilter {
   transcript: 'transcript' | 'no_transcript' | null;
   // The heard check: the audio or the summary audio counted as heard (AudioPlayer)
   heard: 'heard' | 'not_heard' | null;
+  bookmarks: 'bookmarks' | 'no_bookmarks' | null;
 }
 
 export type FacetDim = keyof FacetFilter;
@@ -29,7 +30,11 @@ export const DEFAULT_FACETS: FacetFilter = {
   summary: null,
   transcript: null,
   heard: null,
+  bookmarks: null,
 };
+
+// The bookmarks (highlights.ts) of every item that has them, by item id
+export type BookmarkMap = Record<number, ItemBookmark[]>;
 
 export interface LibraryFilter {
   typeFilter: TypeFilter;
@@ -38,6 +43,9 @@ export interface LibraryFilter {
   // one-of-many facet rows); empty = no tag filter.
   tags: string[];
   searchQuery: string; // already-debounced value; '' = no search
+  // Read from the server when the bookmarks row of the filter is used. null: not read yet,
+  // and that row then matches nothing.
+  bookmarks: BookmarkMap | null;
 }
 
 const TYPE_MAP: Record<Exclude<TypeFilter, 'all'>, ContentItem['type']> = {
@@ -65,6 +73,7 @@ const FACET_VALUES: Record<FacetDim, [FacetValue, FacetValue]> = {
   summary: ['summary', 'no_summary'],
   transcript: ['transcript', 'no_transcript'],
   heard: ['heard', 'not_heard'],
+  bookmarks: ['bookmarks', 'no_bookmarks'],
 };
 
 interface StoredFilters {
@@ -148,6 +157,7 @@ export function itemMatchesFilter(item: ContentItem, f: LibraryFilter): boolean 
   const isHeard = !!(item.heard_at || item.summary_heard_at);
   if (heard === 'heard' && !isHeard) return false;
   if (heard === 'not_heard' && isHeard) return false;
+  if (f.facets.bookmarks && (!f.bookmarks || !!f.bookmarks[item.id] !== (f.facets.bookmarks === 'bookmarks'))) return false;
 
   const q = f.searchQuery.trim().toLowerCase();
   if (!q) return true;
@@ -187,6 +197,7 @@ interface ContentStore {
   loading: boolean;
   error: string | null;
   allCount: number; // count of all non-archived items, survives filter changes
+  bookmarks: BookmarkMap | null; // see LibraryFilter
 
   // Actions
   setTypeFilter: (typeFilter: TypeFilter) => void;
@@ -197,6 +208,8 @@ interface ContentStore {
   setSortDir: (sortDir: SortDir) => void;
   setSearchQuery: (searchQuery: string) => void;
   fetchContent: () => Promise<void>;
+  // Reads the bookmarks again when the filter uses them. Call it when marks may have changed.
+  refreshBookmarks: () => Promise<void>;
 
   // Optimistic updates - update UI immediately, then sync with server
   toggleStarred: (id: number) => Promise<void>;
@@ -217,8 +230,8 @@ interface ContentStore {
 
 export const useContentStore = create<ContentStore>((set, get) => {
   const currentFilter = (): LibraryFilter => {
-    const { typeFilter, facets, tagFilter, searchQuery } = get();
-    return { typeFilter, facets, tags: tagFilter, searchQuery };
+    const { typeFilter, facets, tagFilter, searchQuery, bookmarks } = get();
+    return { typeFilter, facets, tags: tagFilter, searchQuery, bookmarks };
   };
 
   const persistFilters = () => {
@@ -253,6 +266,7 @@ export const useContentStore = create<ContentStore>((set, get) => {
     loading: false,
     error: null,
     allCount: 0,
+    bookmarks: null,
 
     // Client-side filtering, no API call needed, instant switch
     setTypeFilter: (typeFilter) => {
@@ -264,17 +278,16 @@ export const useContentStore = create<ContentStore>((set, get) => {
     // The FACET_ROWS config in LibraryTab guarantees dim/value pairs belong
     // together, hence the cast on the computed property.
     setFacet: (dim, value) => {
-      const facets = { ...get().facets, [dim]: value } as FacetFilter;
-      set({ facets });
-      persistFilters();
-      commit(get().allItems);
+      get().setFacets({ ...get().facets, [dim]: value } as FacetFilter);
     },
 
     // Replace the whole facet selection at once (double-click "solo" gesture)
     setFacets: (facets) => {
+      const bookmarksTurnedOn = !!facets.bookmarks && !get().facets.bookmarks;
       set({ facets });
       persistFilters();
       commit(get().allItems);
+      if (bookmarksTurnedOn) void get().refreshBookmarks();
     },
 
     setTagFilter: (tags) => {
@@ -299,8 +312,22 @@ export const useContentStore = create<ContentStore>((set, get) => {
       commit(get().allItems);
     },
 
+    refreshBookmarks: async () => {
+      if (!get().facets.bookmarks) return;
+      try {
+        const { data } = await contentAPI.getBookmarks();
+        set({ bookmarks: Object.fromEntries(data.map(({ id, bookmarks }) => [id, bookmarks])) });
+      } catch (error) {
+        console.error('Failed to fetch the bookmarks:', error);
+        // Without this the list would say "Loading..." forever
+        if (!get().bookmarks) set({ bookmarks: {} });
+      }
+      commit(get().allItems);
+    },
+
     fetchContent: async () => {
       set({ loading: true, error: null });
+      void get().refreshBookmarks();
 
       try {
         // Step 1: Fetch non-archived items first (fast, typically ~20 items)

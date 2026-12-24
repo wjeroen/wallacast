@@ -30,7 +30,7 @@ import { shapeTokenAdd, tokenBulk, lookupFeedItem, parseHttpUrl, parsePositiveIn
 import { autoAudioSkipReason, audioEstimate, audioFields, AUDIO_IN_FLIGHT } from '../services/auto-audio.js';
 import { LIST_TEXT_CHARS } from '../config/processing.js';
 import { resolveGeneration, reserveMinutes, reserveItem, logChanges, summaryMinutes, episodeSummaryMinutes, commentChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
-import { carryMarks, setHtmlMarks } from '../services/highlights.js';
+import { bookmarkTexts, carryMarks, setHtmlMarks } from '../services/highlights.js';
 import { cleanRefs, cleanRanges, withRange, withoutRangeAt } from '../shared/highlights.js';
 import { MARKDOWN_ITEM_COLUMNS, loadCopyContentOptions, renderItemMarkdown, shortDescription, markdownFileName, uniqueFileName } from '../services/markdown-export.js';
 
@@ -804,6 +804,47 @@ router.get('/fetch-progress/:id', (req, res) => {
     return res.status(400).json({ error: 'Invalid progress id' });
   }
   res.json({ text: getFetchProgress(id, req.user!.userId) });
+});
+
+// The bookmarks (highlights) of every item that has them, for the library's Bookmarks filter:
+//   [{ id, bookmarks: [{ text, at? }] }], in the order of the text
+// `at` is the second a podcast's or video's mark starts at. The list (GET /) leaves them out,
+// because finding them reads the full text of the articles with marks.
+router.get('/bookmarks', async (req, res) => {
+  try {
+    const userId = req.user!.userId;
+    const [articles, ranges] = await Promise.all([
+      query(
+        `SELECT id, html_content FROM content_items
+         WHERE user_id = $1 AND type IN ('article', 'text') AND html_content LIKE '%<mark>%'`,
+        [userId]
+      ),
+      // The words that start inside a mark. The 0.001 is EPSILON in shared/highlights.ts.
+      query(
+        `SELECT c.id, (r->>'from')::float8 AS at,
+                (SELECT string_agg(btrim(w.word->>'word'), ' ' ORDER BY w.n)
+                 FROM jsonb_array_elements(c.transcript_words) WITH ORDINALITY AS w(word, n)
+                 WHERE (w.word->>'start')::float8 BETWEEN (r->>'from')::float8 - 0.001 AND (r->>'to')::float8 + 0.001) AS text
+         FROM content_items c, jsonb_array_elements(c.highlights) AS r
+         WHERE c.user_id = $1 AND c.type IN ('podcast_episode', 'video')
+           AND jsonb_typeof(c.highlights) = 'array' AND jsonb_typeof(c.transcript_words) = 'array'
+         ORDER BY c.id, at`,
+        [userId]
+      ),
+    ]);
+    const byItem = new Map<number, Array<{ text: string; at?: number }>>();
+    for (const row of articles.rows) {
+      const texts = bookmarkTexts(row.html_content);
+      if (texts.length > 0) byItem.set(row.id, texts.map((text) => ({ text })));
+    }
+    for (const row of ranges.rows) {
+      if (row.text) byItem.set(row.id, [...(byItem.get(row.id) ?? []), { text: row.text, at: row.at }]);
+    }
+    res.json([...byItem].map(([id, bookmarks]) => ({ id, bookmarks })));
+  } catch (error) {
+    console.error('Error reading the bookmarks:', error);
+    res.status(500).json({ error: 'Failed to read the bookmarks' });
+  }
 });
 
 router.get('/:id', async (req, res) => {

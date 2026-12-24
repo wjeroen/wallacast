@@ -165,3 +165,18 @@ export interface AuthTokens {
   refreshToken: string;
   user: User;
 }
+
+// One bookmark (highlights.ts) as the library's Bookmarks filter shows it: the text of a marked
+// paragraph, or a marked stretch of a podcast's or video's transcript with the second it
+// starts at.
+export interface ItemBookmark {
+  text: string;
+  at?: number;
+}
+
+// A bookmark tapped in the library: the player opens item `id` with that bookmark in view.
+// `index`: its place among the item's bookmarks.
+export interface BookmarkTarget extends ItemBookmark {
+  id: number;
+  index: number;
+}

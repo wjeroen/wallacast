@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ContentItem, ContentVersion, Podcast, QueueItem, User, AuthTokens } from './types';
+import type { ContentItem, ContentVersion, ItemBookmark, Podcast, QueueItem, User, AuthTokens } from './types';
 import type { FeedEpisode } from './components/FeedCards';
 
 /** One item of the cached feed list (GET /podcasts/feed-items): an episode or article with its feed */
@@ -112,6 +112,9 @@ export const contentAPI = {
     api.get<ContentItem[]>('/content', { params }),
 
   getById: (id: number) => api.get<ContentItem>(`/content/${id}`),
+
+  // The bookmarks of every item that has them, for the library's Bookmarks filter
+  getBookmarks: () => api.get<Array<{ id: number; bookmarks: ItemBookmark[] }>>('/content/bookmarks'),
 
   // Batch poll for generation/summary status only (a few hundred bytes for the whole
   // batch). Used by the library's 2s poll while items generate, instead of getById per

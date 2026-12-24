@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, type ReactElement } from 'react';
-import { Star, StarOff, Archive, ArchiveRestore, Trash2, MoreVertical, Newspaper, NotebookPen, Podcast, TvMinimalPlay, X, Search, Inbox, ChevronDown, Check, Circle, FunnelX, Volume2, VolumeOff, MessageSquareText, MessageSquareOff, Captions, CaptionsOff, ListChecks, ArrowDownWideNarrow, ArrowUpNarrowWide, Tag, Square, SquareCheck, SquareMinus, ArrowLeft } from 'lucide-react';
+import { Star, StarOff, Archive, ArchiveRestore, Trash2, MoreVertical, Newspaper, NotebookPen, Podcast, TvMinimalPlay, X, Search, Inbox, ChevronDown, Check, Circle, FunnelX, Volume2, VolumeOff, MessageSquareText, MessageSquareOff, Captions, CaptionsOff, ListChecks, ArrowDownWideNarrow, ArrowUpNarrowWide, Tag, Square, SquareCheck, SquareMinus, ArrowLeft, Bookmark, createLucideIcon } from 'lucide-react';
 import { contentAPI, userSettingsAPI, serverError } from '../api';
 import { useContentStore, itemMatchesFilter, DEFAULT_FACETS, type FacetDim, type FacetValue } from '../store/contentStore';
 import { useQueueStore } from '../store/queueStore';
@@ -9,13 +9,22 @@ import { collectTagCounts } from '../tags';
 import { contentToMarkdown } from '../markdown';
 import { loadCopyContentOptions } from '../copy-settings';
 import { isVeryLongArticle, textLength, hasWordTimings, transcriptItemsLabel } from '../format';
-import type { ContentItem, Comment } from '../types';
+import type { BookmarkTarget, ContentItem, Comment } from '../types';
+
+type PlayOptions = { tab?: 'summary'; bookmark?: BookmarkTarget };
 
 interface LibraryTabProps {
-  onPlayContent: (content: ContentItem, opts?: { tab?: 'summary' }) => void;
+  onPlayContent: (content: ContentItem, opts?: PlayOptions) => void;
 }
 
-// The 2x6 filter grid: one facet row per dimension, two mutually exclusive
+// lucide-react 0.562 has no crossed-out bookmark: its Bookmark, cut like its other "off" icons
+const BookmarkOff = createLucideIcon('bookmark-off', [
+  ['path', { d: 'M19 19v2l-7-4-7 4V5', key: 'left' }],
+  ['path', { d: 'm2 2 20 20', key: 'line' }],
+  ['path', { d: 'M8.656 3H17a2 2 0 0 1 2 2v8.344', key: 'right' }],
+]);
+
+// The 2x7 filter grid: one facet row per dimension, two mutually exclusive
 // options per row. Selecting an option deselects its sibling; clicking the
 // selected option again clears the row (1-or-none per row). The same icons
 // mark the filter button, the library card badges, and the dropdown actions.
@@ -63,6 +72,13 @@ const FACET_ROWS: { dim: FacetDim; options: { value: FacetValue; label: string; 
       { value: 'not_heard', label: 'Not heard', icon: <Circle size={16} /> },
     ],
   },
+  {
+    dim: 'bookmarks',
+    options: [
+      { value: 'bookmarks', label: 'Bookmarks', icon: <Bookmark size={16} /> },
+      { value: 'no_bookmarks', label: 'None', icon: <BookmarkOff size={16} /> },
+    ],
+  },
 ];
 
 // The list draws its cards LIST_PAGE_SIZE at a time, the next page as its end comes near:
@@ -81,6 +97,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
     searchQuery,
     sortDir,
     loading,
+    bookmarks,
     setTypeFilter,
     setFacet,
     setFacets,
@@ -290,7 +307,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
   // "reset to just this"). The two single-click toggles that fire first cancel
   // each other out, so the end state is exactly the solo selection.
   const soloFacet = (dim: FacetDim, value: FacetValue) => {
-    setFacets({ archive: null, star: null, audio: null, summary: null, transcript: null, heard: null, [dim]: value });
+    setFacets({ archive: null, star: null, audio: null, summary: null, transcript: null, heard: null, bookmarks: null, [dim]: value });
     setSelectedItems(new Set());
   };
 
@@ -307,7 +324,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
   const typeCounts = useMemo(() => {
     const counts = { all: 0, articles: 0, texts: 0, podcasts: 0, videos: 0 };
     for (const i of allItems) {
-      if (!itemMatchesFilter(i, { typeFilter: 'all', facets, tags: tagFilter, searchQuery })) continue;
+      if (!itemMatchesFilter(i, { typeFilter: 'all', facets, tags: tagFilter, searchQuery, bookmarks })) continue;
       counts.all++;
       if (i.type === 'article') counts.articles++;
       else if (i.type === 'text') counts.texts++;
@@ -315,7 +332,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
       else if (i.type === 'video') counts.videos++;
     }
     return counts;
-  }, [allItems, facets, tagFilter, searchQuery]);
+  }, [allItems, facets, tagFilter, searchQuery, bookmarks]);
 
   // The item count lives in the search box placeholder at every width, not on
   // the type chips, so switching types never changes a chip's width. It
@@ -435,7 +452,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
     video: '#dc2626',
   };
 
-  const handlePlayContent = async (item: ContentItem, opts?: { tab?: 'summary' }) => {
+  const handlePlayContent = async (item: ContentItem, opts?: PlayOptions) => {
     try {
       // Fetch latest content data to get current playback position
       const response = await contentAPI.getById(item.id);
@@ -1211,7 +1228,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
         </div>
       )}
 
-      {loading ? (
+      {loading || (facets.bookmarks && !bookmarks) ? (
         <div className="loading">Loading...</div>
       ) : content.length === 0 ? (
         <div className="empty-state">
@@ -1234,6 +1251,7 @@ export function LibraryTab({ onPlayContent }: LibraryTabProps) {
               searchQuery={searchQuery}
               showSummary={showSummaryInLibrary}
               summaryParagraphs={summaryParagraphs}
+              bookmarks={facets.bookmarks === 'bookmarks' ? bookmarks?.[item.id] : undefined}
               justCompleted={recentlyCompleted.has(item.id)}
               dropdownOpen={openDropdown === item.id}
               dropdownRef={openDropdown === item.id ? dropdownRef : null}

@@ -72,10 +72,10 @@ import { GenerationStatus } from './GenerationStatus';
 import { collectTagCounts } from '../tags';
 import { loadCopyContentOptions } from '../copy-settings';
 import { alignmentBlocks, elementHtmlWithMarks, markedKeys } from '../marking';
-import { cleanRanges, isBlockMarked, markableBlocks, markedWordFlags, refsOf, type BlockRef } from '../highlights';
+import { cleanRanges, isBlockMarked, markableBlocks, markedWordFlags, rangeIndexAt, refsOf, type BlockRef } from '../highlights';
 import { speakerTurns } from '../transcript-speakers';
 import { Tag as TagIcon, Plus as PlusIcon } from 'lucide-react';
-import type { ContentItem, ContentVersion, Comment } from '../types';
+import type { BookmarkTarget, ContentItem, ContentVersion, Comment } from '../types';
 
 interface TranscriptWord {
   word: string;
@@ -170,6 +170,10 @@ interface FullscreenPlayerProps {
   hasPrevTrack?: boolean;
   onPlayQueueItem?: (item: ContentItem) => void;
   initialTab?: string;
+  /** A bookmark tapped in the library's Bookmarks filter: open the tab that shows it with it
+   *  in view, once. onOpenedAtBookmark reports that it happened. */
+  openAtBookmark?: BookmarkTarget | null;
+  onOpenedAtBookmark?: () => void;
 }
 
 type TabType = 'content' | 'description' | 'read-along' | 'summary' | 'history' | 'queue';
@@ -565,6 +569,8 @@ export function FullscreenPlayer({
   hasPrevTrack = false,
   onPlayQueueItem,
   initialTab,
+  openAtBookmark,
+  onOpenedAtBookmark,
 }: FullscreenPlayerProps) {
   // Queue state for the Queue tab + autoplay toggle
   const manualItems = useQueueStore(s => s.manualItems);
@@ -1099,6 +1105,7 @@ export function FullscreenPlayer({
       const span = (e.target as HTMLElement).closest('span.transcript-word');
       if (!span) return;
       const index = Number(span.id.slice('word-'.length));
+      holdAutoScrollRef.current = false;
       if (Number.isFinite(index)) onTranscriptWordClickRef.current(index);
     };
     const wordSpan = (index: number) => (
@@ -1278,8 +1285,42 @@ export function FullscreenPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content.id, playingVariant, isPlaying]);
 
+  // A tap on a bookmark in the library opens the tab that shows it, with it in the middle:
+  // an article's or text's Content tab, a podcast's or video's transcript. It wins over the
+  // tab effects above, so it stays below them. The scroll waits for the new tab to be drawn and
+  // for the other landing scrolls (100 ms). Auto-scroll would then move the transcript to the
+  // word that plays, so it holds until you press Play, tap a word or the tab, or open
+  // something else.
+  const holdAutoScrollRef = useRef(false);
+  const bookmarkHere = openAtBookmark?.id === content.id ? openAtBookmark : null;
+  useEffect(() => { holdAutoScrollRef.current = false; }, [content.id, isPlaying, autoScroll]);
+  useEffect(() => {
+    if (!bookmarkHere) return;
+    const inTranscript = bookmarkHere.at !== undefined;
+    holdAutoScrollRef.current = inTranscript;
+    setActiveTab(inTranscript ? 'read-along' : 'content');
+    const timer = setTimeout(() => {
+      let target: Element | null | undefined;
+      if (inTranscript) {
+        const mark = [{ from: bookmarkHere.at!, to: Infinity }];
+        target = document.getElementById(`word-${transcriptWords.findIndex((w) => rangeIndexAt(mark, Number(w.start)) === 0)}`);
+      } else {
+        // Compared without spaces: a line break is a space in the library and nothing in textContent
+        const squash = (text: string | null) => (text || '').replace(/\s+/g, '');
+        const body = tabContentRef.current?.querySelector('.article-content');
+        const marked = body ? markableBlocks(body).filter(isBlockMarked) : [];
+        target = marked.find((b) => squash(b.textContent) === squash(bookmarkHere.text)) ?? marked[bookmarkHere.index];
+      }
+      target?.scrollIntoView({ block: 'center' });
+      onOpenedAtBookmark?.();
+    }, 150);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookmarkHere]);
+
   // Scroll active element into view, with progressive intra-element scrolling for tall elements
   const scrollToActive = useCallback(() => {
+    if (holdAutoScrollRef.current) return;
     // Legacy word-by-word scroll for podcasts
     if (!isLLMAlignment || activeElementIndex < 0) {
       if (activeWordIndex >= 0) {
@@ -1519,6 +1560,7 @@ export function FullscreenPlayer({
 
   const handleTabClick = (tab: TabType) => {
     if (tab === 'read-along' && activeTab === 'read-along') {
+      holdAutoScrollRef.current = false;
       scrollToActive();
       return;
     }

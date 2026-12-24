@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import type { ContentItem } from '../types';
+import type { BookmarkTarget, ContentItem } from '../types';
 import { contentAPI, userSettingsAPI, type RemoteCommand } from '../api';
 import { MiniPlayer } from './MiniPlayer';
 import { FullscreenPlayer } from './FullscreenPlayer';
@@ -87,6 +87,8 @@ interface AudioPlayerProps {
   openToken?: number;
   onPlayQueueItem?: (item: ContentItem) => void;
   initialTab?: string;
+  openAtBookmark?: BookmarkTarget | null; // see FullscreenPlayer
+  onOpenedAtBookmark?: () => void;
   // Global "Prefer summary audio" mode (persisted user setting owned by App).
   // Decides which audio plays when an item has both; see getEffectiveAudio.
   preferSummaryAudio?: boolean;
@@ -96,6 +98,7 @@ interface AudioPlayerProps {
 export function AudioPlayer({
   content, onClose, onRefetch, onGenerateAudio, onRemoveAudio, onGenerateSummary, onRemoveSummary,
   onGenerateSummaryAudio, onRegenerateTranscript, onCancelGeneration, onDismissError, initialTab,
+  openAtBookmark, onOpenedAtBookmark,
   onContentUpdated, isDark, themeMode, onCycleTheme,
   onTrackEnded, onSkipNextTrack, onSkipPrevTrack, hasNextTrack = false, hasPrevTrack = false,
   autoPlayToken = 0, openToken = 0, onPlayQueueItem,
@@ -1526,6 +1529,7 @@ export function AudioPlayer({
       const fields = await save(item);
       const now = latestContentRef.current;
       if (now && now.id === item.id) onContentUpdated?.({ ...now, ...fields });
+      void useContentStore.getState().refreshBookmarks();
     } catch (error) {
       console.error('[Marks] Saving the mark failed:', error);
       const now = latestContentRef.current;
@@ -1979,6 +1983,8 @@ export function AudioPlayer({
           hasPrevTrack={hasPrevTrack}
           onPlayQueueItem={onPlayQueueItem}
           initialTab={initialTab}
+          openAtBookmark={openAtBookmark}
+          onOpenedAtBookmark={onOpenedAtBookmark}
         />
       ) : (
         <MiniPlayer

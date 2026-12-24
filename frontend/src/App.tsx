@@ -15,7 +15,7 @@ import { isVeryLongArticle, textLength, hasPlayableMedia, videoPlaysHere, getEff
 import { logPageStart, logPlayback, playbackChainOpen } from './playback-log';
 import { setRemoteIdle, startRemote } from './remote';
 import { withSessionPosition } from './session-positions';
-import type { ContentItem } from './types';
+import type { BookmarkTarget, ContentItem } from './types';
 import './App.css';
 
 const LAST_ITEM_KEY = 'wallacast-last-item';
@@ -109,6 +109,8 @@ function App() {
   }, [currentContent]);
   // Which fullscreen-player tab to open on next play (e.g. "Read more" → Summary tab)
   const [initialPlayerTab, setInitialPlayerTab] = useState<'summary' | undefined>(undefined);
+  // The bookmark the player still has to bring into view, after a tap on it in the library
+  const [openAtBookmark, setOpenAtBookmark] = useState<BookmarkTarget | null>(null);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const [commentWarning, setCommentWarning] = useState<{ regenerate: boolean; commentCount: number; maxComments: number } | null>(null);
@@ -559,16 +561,18 @@ function App() {
   // current filter as a "play context" (Spotify-style) so the non-manual
   // auto-queue can be derived from it. By default the first click loads the
   // track without playing it, and the opt-in autoplay_on_open setting flips that.
-  const handlePlayContent = (content: ContentItem, opts?: { tab?: 'summary' }) => {
-    const { typeFilter, facets, tagFilter, searchQuery } = useContentStore.getState();
+  const handlePlayContent = (content: ContentItem, opts?: { tab?: 'summary'; bookmark?: BookmarkTarget }) => {
+    const { typeFilter, facets, tagFilter, searchQuery, bookmarks } = useContentStore.getState();
     // Opening another item ends a chain that stopped (see playback-log.ts)
     if (playbackChainOpen()) logPlayback('library-open', { to: content.id }, true);
-    useQueueStore.getState().setLibraryContext({ typeFilter, facets, tags: tagFilter, searchQuery }, content.id);
+    useQueueStore.getState().setLibraryContext({ typeFilter, facets, tags: tagFilter, searchQuery, bookmarks }, content.id);
     setInitialPlayerTab(opts?.tab);
+    setOpenAtBookmark(opts?.bookmark ?? null);
     setOpenToken(t => t + 1);
     const item = resetIfNearlyFinished(content);
     setCurrentContent(item);
-    if (autoplayOnOpen && hasPlayableMedia(item)) setAutoPlayToken(t => t + 1);
+    // A tap on a bookmark is for reading it, so it never starts the audio
+    if (autoplayOnOpen && !opts?.bookmark && hasPlayableMedia(item)) setAutoPlayToken(t => t + 1);
   };
 
   // Play a queue item explicitly (clicking a row in the Queue tab). Accepts
@@ -1441,6 +1445,8 @@ function App() {
             onSetPreferSummaryAudio={setPreferSummaryAudio}
             onContentUpdated={(updated) => setCurrentContent(updated)}
             initialTab={initialPlayerTab}
+            openAtBookmark={openAtBookmark}
+            onOpenedAtBookmark={() => setOpenAtBookmark(null)}
             isDark={isDark}
             themeMode={themeMode}
             onCycleTheme={cycleTheme}

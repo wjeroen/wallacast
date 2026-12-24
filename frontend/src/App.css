@@ -1031,7 +1031,7 @@ button {
      how long a label + checkmark gets (plain 1fr lets a long cell steal width
      from the other column, which made the menu jiggle on every selection) */
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: 250px;
+  width: 260px; /* the longest label, "Bookmarks", just fits */
 }
 
 .dropdown-menu.filter-grid button {

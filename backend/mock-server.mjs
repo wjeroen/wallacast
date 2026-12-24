@@ -221,6 +221,26 @@ app.get('/api/content/tags/all', (req, res) => {
   res.json({ tags: [...counts].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count) });
 });
 
+// The library's Bookmarks filter, like GET /api/content/bookmarks in routes/content.ts, with
+// the whole article parsed instead of only its marked blocks
+app.get('/api/content/bookmarks', async (req, res) => {
+  const hl = await import('./src/shared/highlights.ts');
+  const { JSDOM } = await import('jsdom');
+  const root = new JSDOM('<!DOCTYPE html><body><div></div></body>').window.document.body.firstElementChild;
+  res.json(db.content.map(({ id, html_content, highlights, transcript_words }) => {
+    root.innerHTML = html_content || '';
+    const words = Array.isArray(transcript_words) ? transcript_words : [];
+    const bookmarks = [
+      ...hl.markedRefs(root).map(({ text }) => ({ text })),
+      ...hl.cleanRanges(highlights).map((r) => ({
+        text: words.filter((w) => hl.rangeIndexAt([r], Number(w.start)) === 0).map((w) => w.word.trim()).join(' '),
+        at: r.from,
+      })),
+    ];
+    return { id, bookmarks };
+  }).filter((entry) => entry.bookmarks.length > 0));
+});
+
 app.get('/api/content/:id', (req, res) => {
   const item = db.content.find(c => c.id === Number(req.params.id));
   if (!item) return res.status(404).json({ error: 'not found' });
