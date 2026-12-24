@@ -65,18 +65,18 @@ const FACET_ROWS: { dim: FacetDim; options: { value: FacetValue; label: string; 
     ],
   },
   {
+    dim: 'bookmarks',
+    options: [
+      { value: 'bookmarks', label: 'Bookmarks', icon: <Bookmark size={16} /> },
+      { value: 'no_bookmarks', label: 'None', icon: <BookmarkOff size={16} /> },
+    ],
+  },
+  {
     // The heard check: the audio or the summary audio counted as heard (AudioPlayer)
     dim: 'heard',
     options: [
       { value: 'heard', label: 'Heard', icon: <Check size={16} /> },
       { value: 'not_heard', label: 'Not heard', icon: <Circle size={16} /> },
-    ],
-  },
-  {
-    dim: 'bookmarks',
-    options: [
-      { value: 'bookmarks', label: 'Bookmarks', icon: <Bookmark size={16} /> },
-      { value: 'no_bookmarks', label: 'None', icon: <BookmarkOff size={16} /> },
     ],
   },
 ];

@@ -5726,6 +5726,19 @@ img.x-post-avatar,
 .content-list.tweet-mode .description {
   font-size: 1rem;
 }
+/* A bookmark in the Bookmarks filter: the same box, with the timeline's filled yellow bookmark
+   beside the first line and the text in its own column */
+.library-bookmark {
+  position: relative;
+  padding-left: 2.5rem;
+}
+.library-bookmark > svg {
+  position: absolute;
+  left: 0.875rem;
+  /* the middle of the first line: the box's padding plus half of what the line is taller */
+  top: calc(1rem + (1.5em - 16px) / 2);
+  color: #fbbf24;
+}
 .read-more-link {
   color: var(--accent-text);          /* same link blue as card links / active tab */
   font-weight: 600;
