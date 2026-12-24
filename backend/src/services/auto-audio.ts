@@ -1,5 +1,6 @@
 import { getUserSetting } from './ai-providers.js';
 import { isEAForumUrl } from './article-fetcher.js';
+import { ImageAltTextService } from './image-alt-text.js';
 import { commentChars, textMinutes } from './token-limits.js';
 
 /** The item fields that decide what an article's audio narrates. */
@@ -10,6 +11,8 @@ export interface NarratedItem {
   html_content?: string | null;
   comments?: unknown;
   comment_source?: string | null;
+  /** The image descriptions of the last audio, when the item has them */
+  image_alt_text_data?: any;
 }
 
 /** Characters an article may have before "Only under N characters" skips its automatic
@@ -77,9 +80,10 @@ export async function autoAudioSkipReason(
   return null;
 }
 
-/** The comment settings audioEstimate applies: whether the settings narrate comments from the
- *  item's source (settingsNarrateComments), and max_narrated_comments. */
-export interface CommentRules { narrateSource: boolean; maxComments: number }
+/** The settings audioEstimate applies: whether they narrate comments from the item's source
+ *  (settingsNarrateComments), max_narrated_comments, and whether the audio describes images
+ *  (image_alt_text_enabled). */
+export interface NarrationRules { narrateSource: boolean; maxComments: number; describeImages: boolean }
 
 /** What article audio made now holds and what it costs an API token. Comments count when
  *  they would be narrated:
@@ -88,19 +92,21 @@ export interface CommentRules { narrateSource: boolean; maxComments: number }
  *    rule the app's Generate button follows.
  *  - excludeComments undefined, a token's default: as with false, and only when the item has
  *    no more comments than max_narrated_comments.
- *  narrated_chars is the plain text (`content`) plus those comments, the count the minute
- *  limits charge in POST /:id/generate-audio, and audio_minutes is that count at
- *  CHARS_PER_MINUTE (900, at least 1). The real audio is usually a little shorter or longer:
- *  the narration script changes the text. */
+ *  narrated_chars is the plain text (`content`), the image descriptions
+ *  (ImageAltTextService.narrationChars) and those comments, the count the minute limits
+ *  charge in POST /:id/generate-audio, and audio_minutes is that count at CHARS_PER_MINUTE
+ *  (900, at least 1). The real audio is usually a little shorter or longer: the narration
+ *  script changes the text, and descriptions not made yet count an average. */
 export function estimateAudio(
-  item: { content?: string | null; comments?: unknown; comment_count_total?: number | null },
-  rules: CommentRules,
+  item: Pick<NarratedItem, 'content' | 'html_content' | 'comments' | 'image_alt_text_data'> & { comment_count_total?: number | null },
+  rules: NarrationRules,
   excludeComments?: boolean,
 ): { narrated_chars: number; audio_minutes: number; comments_narrated: boolean } {
   const commentText = commentChars(item.comments);
   const narrateComments = excludeComments !== true && commentText > 0 && rules.narrateSource
     && (excludeComments === false || (Number(item.comment_count_total) || 0) <= rules.maxComments);
-  const narrated_chars = String(item.content || '').length + (narrateComments ? commentText : 0);
+  const imageChars = rules.describeImages ? ImageAltTextService.narrationChars(item.html_content, item.image_alt_text_data) : 0;
+  const narrated_chars = String(item.content || '').length + imageChars + (narrateComments ? commentText : 0);
   return { narrated_chars, audio_minutes: textMinutes(narrated_chars), comments_narrated: narrateComments };
 }
 
@@ -109,9 +115,10 @@ export async function audioEstimate(
   item: NarratedItem & { comment_count_total?: number | null },
   excludeComments?: boolean,
 ): Promise<{ narrated_chars: number; audio_minutes: number; comments_narrated: boolean }> {
-  const rules: CommentRules = commentChars(item.comments) > 0 && excludeComments !== true
-    ? { narrateSource: await settingsNarrateComments(item), maxComments: await maxNarratedComments(item.user_id) }
-    : { narrateSource: false, maxComments: 0 };
+  const describeImages = (await getUserSetting(item.user_id, 'image_alt_text_enabled')) !== 'false';
+  const rules: NarrationRules = commentChars(item.comments) > 0 && excludeComments !== true
+    ? { narrateSource: await settingsNarrateComments(item), maxComments: await maxNarratedComments(item.user_id), describeImages }
+    : { narrateSource: false, maxComments: 0, describeImages };
   return estimateAudio(item, rules, excludeComments);
 }
 

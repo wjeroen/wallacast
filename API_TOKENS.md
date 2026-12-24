@@ -61,8 +61,8 @@ The index and the Markdown routes give each item's audio:
 - `audio_generating`: an audio job runs for the article or text now, for example the automatic audio of an item just added. Its read-along transcript counts too, so `has_audio` can already be true.
 
 The Markdown routes and the preview below also estimate audio made now, for articles and texts (null for other types):
-- `narrated_chars`: the text plus its comments when they would be narrated. That is when the settings "Narrate EA Forum / LessWrong comments" or "Narrate Substack comments" allow comments from that source (comments from other sites always count), and the item has no more comments than the comment limit ("No auto-generating articles with over N comments", replies included).
-- `audio_minutes`: `narrated_chars` at 900 characters a minute, at least 1. This is what `generate-audio` charges against the minute limits. The real audio is usually a little shorter or longer, because the narration script changes the text.
+- `narrated_chars`: the text, the descriptions of its images when "Image descriptions" is on in Settings (the real ones once an audio made them, before that 500 characters per image, or 850 with four or more), and its comments when they would be narrated. Comments are narrated when the settings "Narrate EA Forum / LessWrong comments" or "Narrate Substack comments" allow comments from that source (comments from other sites always count), and the item has no more comments than the comment limit ("No auto-generating articles with over N comments", replies included).
+- `audio_minutes`: `narrated_chars` at 900 characters a minute, at least 1. This is what `generate-audio` charges against the minute limits. The real audio is usually a little shorter or longer, because the narration script changes the text and an image can take more or less than its average.
 - `comments_narrated`: whether the comments count.
 
 The settings are read when you ask, so the estimate follows them as they are that day. The setting "Only under N characters" is left out: it applies only to automatic audio.

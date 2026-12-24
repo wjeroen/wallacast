@@ -11,7 +11,7 @@ import { getAudioDuration } from './audio-utils.js';
 import { PROCESSING_CONFIG, SPEECH_BITRATE } from '../config/processing.js';
 import { getTTSClientForUser, getTTSOptionsForUser, getChatClientForJob, getUserSetting, pickRandomTTSVoice, chatInputCharCap } from './ai-providers.js';
 import { transcribeWithTimestamps } from './transcription.js';
-import { ImageAltTextService } from './image-alt-text.js';
+import { ImageAltTextService, imageNarration } from './image-alt-text.js';
 import { generateLLMAlignment } from './llm-alignment.js';
 import { resolveCustomPrompt } from './prompt-resolver.js';
 import { settingsNarrateComments } from './auto-audio.js';
@@ -553,7 +553,7 @@ function injectImageNarrations(html: string, imageDescriptions: { [url: string]:
       let replacementNode;
       if (description) {
           replacementNode = doc.createElement('p');
-          replacementNode.textContent = `An image is displayed showing ${description}. End of the image description.`;
+          replacementNode.textContent = imageNarration(description);
       } else {
           // If no description and no alt text, remove the image entirely
           // to prevent "An image is shown here" spam for decorative icons.

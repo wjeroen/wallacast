@@ -324,23 +324,38 @@ console.log('✅ remote control commands and state, and Player Link for a sleepi
   const { estimateAudio, audioFields } = await import('../src/services/auto-audio.ts');
   const body = 'x'.repeat(9000);
   const comments = [{ content: '<p>' + 'c'.repeat(1800) + '</p>', replies: [{ content: 'r'.repeat(900) }] }];
-  const on = { narrateSource: true, maxComments: 50 };
+  const on = { narrateSource: true, maxComments: 50, describeImages: true };
   // The token default: comments count when the settings narrate them and the item is under the limit
   assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 2 }, on),
     { narrated_chars: 11700, audio_minutes: 13, comments_narrated: true });
   assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 51 }, on),
     { narrated_chars: 9000, audio_minutes: 10, comments_narrated: false }, 'over the comment limit: the body only');
-  assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 2 }, { narrateSource: false, maxComments: 50 }),
+  assert.deepEqual(estimateAudio({ content: body, comments, comment_count_total: 2 }, { narrateSource: false, maxComments: 50, describeImages: true }),
     { narrated_chars: 9000, audio_minutes: 10, comments_narrated: false }, 'Narrate ... comments off: the body only');
   // An explicit exclude_comments
   assert.equal(estimateAudio({ content: body, comments, comment_count_total: 51 }, on, false).comments_narrated, true,
     'exclude_comments false narrates them as the app does, the limit aside');
-  assert.equal(estimateAudio({ content: body, comments, comment_count_total: 51 }, { narrateSource: false, maxComments: 50 }, false).comments_narrated, false,
+  assert.equal(estimateAudio({ content: body, comments, comment_count_total: 51 }, { narrateSource: false, maxComments: 50, describeImages: true }, false).comments_narrated, false,
     'but never against the settings');
   assert.equal(estimateAudio({ content: body, comments, comment_count_total: 2 }, on, true).narrated_chars, 9000);
   // The same minutes the token limits charge
   assert.equal(estimateAudio({ content: body, comments: [], comment_count_total: 0 }, on).audio_minutes, textMinutes(9000));
   assert.equal(estimateAudio({ content: '', comments: null }, on).audio_minutes, 1, 'at least 1 minute');
+
+  // The image descriptions the audio reads (ImageAltTextService.narrationChars)
+  const { imageNarration, EXPECTED_NARRATION_CHARS } = await import('../src/services/image-alt-text.ts');
+  const img = (name: string, rest = '') => `<p><img src="https://example.com/${name}"${rest}></p>`;
+  const chars = (html_content: string, image_alt_text_data?: unknown, rules = on) =>
+    estimateAudio({ content: body, html_content, image_alt_text_data }, rules).narrated_chars - 9000;
+  assert.equal(chars('<p>No picture</p>'), 0);
+  assert.equal(chars(img('a.jpg') + img('b.jpg')), 2 * EXPECTED_NARRATION_CHARS.few, 'not described yet: an average each');
+  assert.equal(chars(['a', 'b', 'c', 'd'].map((n) => img(`${n}.png`)).join('')), 4 * EXPECTED_NARRATION_CHARS.many, 'four or more: mostly charts, longer');
+  assert.equal(chars(img('logo.png') + img('c.jpg', ' width="24" height="24"')), 0, 'decorative images are never described');
+  const described = { descriptions: { 'https://example.com/a.jpg': 'A red fox in the snow.' }, failed_image_urls: ['https://example.com/b.svg'] };
+  assert.equal(chars(img('a.jpg?w=700') + img('b.svg'), described), imageNarration('A red fox in the snow.').length,
+    'a description counts its real length, whatever the query, and an image that failed counts nothing');
+  assert.equal(chars(img('b.svg', ' alt="Map of Brussels"'), described), imageNarration('Map of Brussels').length, 'unless it has alt text to read');
+  assert.equal(chars(img('a.jpg'), described, { ...on, describeImages: false }), 0, 'image descriptions off in Settings');
 
   assert.deepEqual(audioFields({ type: 'article', audio_url: '/api/content/5/audio', duration: 612.4, generation_status: 'completed' }),
     { has_audio: true, audio_duration_seconds: 612, audio_generating: false });

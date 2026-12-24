@@ -213,17 +213,17 @@ async function sendItemMarkdown(
   match?: { by: string; value: string }
 ) {
   const result = await query(
-    `SELECT ${MARKDOWN_ITEM_COLUMNS}, generation_status, comment_source FROM content_items WHERE id = $1 AND user_id = $2`,
+    `SELECT ${MARKDOWN_ITEM_COLUMNS}, generation_status, comment_source, image_alt_text_data FROM content_items WHERE id = $1 AND user_id = $2`,
     [id, userId]
   );
   if (result.rows.length === 0) {
     return res.status(404).json({ error: 'Content not found' });
   }
-  const { generation_status, comment_source, ...row } = result.rows[0];
+  const { generation_status, comment_source, image_alt_text_data, ...row } = result.rows[0];
   const opts = await loadCopyContentOptions(userId);
   // What audio made now would hold and cost (articles and texts only), see audioEstimate
   const estimate = row.type === 'article' || row.type === 'text'
-    ? await audioEstimate({ ...row, user_id: userId, comment_source, comment_count_total: row.comment_count })
+    ? await audioEstimate({ ...row, user_id: userId, comment_source, image_alt_text_data, comment_count_total: row.comment_count })
     : { narrated_chars: null, audio_minutes: null, comments_narrated: null };
   const { source, altSource } = sourceUrls(row.url);
   res.json({
@@ -2378,7 +2378,7 @@ router.post('/:id/generate-audio', async (req, res) => {
     // Never audio_data (the old BLOB)
     const contentResult = await query(
       `SELECT id, user_id, type, url, content, html_content, comments, comment_source, generation_status,
-              generation_progress, audio_url, duration, comment_count_total
+              generation_progress, audio_url, duration, comment_count_total, image_alt_text_data
          FROM content_items WHERE id = $1 AND user_id = $2`,
       [id, req.user!.userId]
     );
