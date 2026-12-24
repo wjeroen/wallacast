@@ -1835,7 +1835,7 @@ router.patch('/:id', async (req, res) => {
 
     if (updates.is_archived === false) {
       const contentResult = await query(
-        'SELECT user_id, url, content, audio_url, type, html_content, comments, comment_source, comment_count_total FROM content_items WHERE id = $1 AND user_id = $2',
+        'SELECT user_id, url, content, audio_url, type, html_content, image_alt_text_data, comments, comment_source, comment_count_total FROM content_items WHERE id = $1 AND user_id = $2',
         [id, req.user!.userId]
       );
 

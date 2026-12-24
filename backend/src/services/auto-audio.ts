@@ -32,12 +32,18 @@ export async function settingsNarrateComments(item: NarratedItem): Promise<boole
   return true;
 }
 
-/** The characters the length cap counts: the body's text, plus its comments when the
- *  settings narrate them. */
+/** The characters the image descriptions add to the item's audio, 0 when Settings has them off */
+async function imageNarrationChars(item: NarratedItem): Promise<number> {
+  if ((await getUserSetting(item.user_id, 'image_alt_text_enabled')) === 'false') return 0;
+  return ImageAltTextService.narrationChars(item.html_content, item.image_alt_text_data);
+}
+
+/** The characters the length cap counts: the body's text and its image descriptions, plus its
+ *  comments when the settings narrate them. */
 export async function narratedChars(item: NarratedItem): Promise<number> {
   const body = String(item.content || item.html_content || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().length;
   const comments = item.comments && (await settingsNarrateComments(item)) ? commentChars(item.comments) : 0;
-  return body + comments;
+  return body + (await imageNarrationChars(item)) + comments;
 }
 
 /** The length cap on automatic article audio (auto_audio_cap_enabled with

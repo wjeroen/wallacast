@@ -54,7 +54,7 @@ const VALID_SETTING_KEYS = [
   'auto_generate_summary_on_transcript', // Summarize a podcast episode or video once its transcript is made, when it has no summary yet (default: true)
   'auto_generate_audio_for_articles',
   'auto_audio_cap_enabled',     // Auto-generate audio only for articles under auto_audio_max_chars (default: false)
-  'auto_audio_max_chars',       // That cap in characters, comments included when narrated (default: 30000)
+  'auto_audio_max_chars',       // That cap in characters, image descriptions and narrated comments included (default: 30000)
   'auto_generate_summary',      // Auto-generate a summary when an article/text is added
   'auto_generate_summary_audio', // Chain TTS audio of the summary after every summary generation (default: false)
   'prefer_summary_audio',       // Player mode: play summary audio over the original when both exist (default: false)
