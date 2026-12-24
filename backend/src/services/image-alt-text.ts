@@ -102,6 +102,17 @@ class ImageDownloadError extends Error {
 const PERMANENT_HTTP_STATUSES = new Set([400, 401, 404, 410, 414, 415, 451]);
 
 /**
+ * Formats that no vision model reads: they answer them with an error (HTTP 422 on DeepInfra).
+ * The download does not ask for them, but a site can still send one. The image then fails
+ * here, with a clear reason and without an API call.
+ */
+const UNREADABLE_IMAGE_TYPES = /^image\/(avif|svg)/i;
+
+/** The formats the download asks for. A site that has an image in several formats picks one of
+ *  these, so AVIF must not be in it. */
+const IMAGE_ACCEPT = 'image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.5';
+
+/**
  * Why an error is worth another attempt, or null when it is not. The returned string goes
  * straight into the retry log line, so the log names the real cause instead of always
  * claiming the API was overloaded.
@@ -253,7 +264,7 @@ export class ImageAltTextService {
           failureReasons.set(
             img.url,
             error instanceof ImageDownloadError
-              ? `download ${error.permanent ? 'permanently failed' : 'failed'}${error.status ? ` (HTTP ${error.status})` : ''}`
+              ? error.message.replace('IMAGE_DOWNLOAD_FAILED: ', `download ${error.permanent ? 'permanently failed' : 'failed'}: `)
               : String(error?.message || error)
           );
           // Continue with next image - don't fail entire article
@@ -464,6 +475,9 @@ export class ImageAltTextService {
       }
       const mimeType = match[1];
       const data = match[2];
+      if (UNREADABLE_IMAGE_TYPES.test(mimeType)) {
+        throw new ImageDownloadError(`no vision model reads ${mimeType}`, true);
+      }
       const sizeMB = (data.length * 0.75) / (1024 * 1024); // base64 → bytes estimate
       console.log(`[ImageAltText] ✅ Using inline data URI: ${sizeMB.toFixed(2)}MB, type: ${mimeType}`);
       return { data, mimeType };
@@ -479,7 +493,7 @@ export class ImageAltTextService {
         signal: controller.signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          'Accept': IMAGE_ACCEPT,
           'Accept-Language': 'en-US,en;q=0.9',
           'Referer': new URL(imageUrl).origin,
         }
@@ -501,6 +515,10 @@ export class ImageAltTextService {
       }
 
       const contentType = response.headers.get('content-type') || 'image/jpeg';
+      if (UNREADABLE_IMAGE_TYPES.test(contentType)) {
+        (response.body as unknown as { destroy?: () => void } | null)?.destroy?.();
+        throw new ImageDownloadError(`the site sent ${contentType}, which no vision model reads: ${imageUrl}`, true);
+      }
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
 
