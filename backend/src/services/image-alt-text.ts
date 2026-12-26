@@ -19,6 +19,18 @@ Important Constraints:
 - Just output the description, nothing else.
 - **DO NOT GUESS** the content based on context or filenames.`;
 
+/** What the audio says for an image */
+export function imageNarration(description: string): string {
+  return `An image is displayed showing ${description}. End of the image description.`;
+}
+
+/** The length of an image's narration before it has a description, in characters: `few` for
+ *  an item with at most FEW_IMAGES images that get one (mostly photos), `many` for more
+ *  (mostly charts). Averages of the 325 descriptions in one library's last 90 days
+ *  (2026-12-24): 540 with 1 to 3 images, 720 with 4 to 8, 850 with 9 or more. */
+const FEW_IMAGES = 3;
+export const EXPECTED_NARRATION_CHARS = { few: 500, many: 850 };
+
 interface ImageDescriptions {
   [url: string]: string;
 }
@@ -88,6 +100,17 @@ class ImageDownloadError extends Error {
  * bot protection returns it and often lets the same request through moments later.
  */
 const PERMANENT_HTTP_STATUSES = new Set([400, 401, 404, 410, 414, 415, 451]);
+
+/**
+ * Formats that no vision model reads: they answer them with an error (HTTP 422 on DeepInfra).
+ * The download does not ask for them, but a site can still send one. The image then fails
+ * here, with a clear reason and without an API call.
+ */
+const UNREADABLE_IMAGE_TYPES = /^image\/(avif|svg)/i;
+
+/** The formats the download asks for. A site that has an image in several formats picks one of
+ *  these, so AVIF must not be in it. */
+const IMAGE_ACCEPT = 'image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.5';
 
 /**
  * Why an error is worth another attempt, or null when it is not. The returned string goes
@@ -162,7 +185,7 @@ export class ImageAltTextService {
     console.log(`[ImageAltText] Starting ${forceRegenerate ? 'FULL' : 'smart'} regeneration...`);
 
     // Extract current images from HTML
-    const currentImages = this.extractImageUrls(currentHtml);
+    const currentImages = ImageAltTextService.extractImageUrls(currentHtml);
     console.log(`[ImageAltText] Found ${currentImages.length} images in HTML`);
 
     if (currentImages.length === 0) {
@@ -178,7 +201,7 @@ export class ImageAltTextService {
 
     // Get existing descriptions (if any)
     const existingDescriptions: ImageDescriptions = existingData?.descriptions || {};
-    const currentImageUrls = new Set(currentImages.map(img => this.normalizeUrl(img.url)));
+    const currentImageUrls = new Set(currentImages.map(img => ImageAltTextService.normalizeUrl(img.url)));
 
     // Identify new images that need processing
     let newImages: ImageElement[];
@@ -189,7 +212,7 @@ export class ImageAltTextService {
     } else {
       // Smart mode: only process images without existing descriptions
       newImages = currentImages.filter(img => {
-        const normalized = this.normalizeUrl(img.url);
+        const normalized = ImageAltTextService.normalizeUrl(img.url);
         return !existingDescriptions[normalized];
       });
       console.log(`[ImageAltText] ${newImages.length} new images need processing`);
@@ -226,7 +249,7 @@ export class ImageAltTextService {
           const analysis = await this.analyzeImageWithRetry(img.url);
 
           if (!analysis.isDecorative && analysis.description) {
-            const normalized = this.normalizeUrl(analysis.url);
+            const normalized = ImageAltTextService.normalizeUrl(analysis.url);
             newDescriptions[normalized] = analysis.description;
           } else if (analysis.failed) {
             failedUrls.push(img.url);
@@ -241,7 +264,7 @@ export class ImageAltTextService {
           failureReasons.set(
             img.url,
             error instanceof ImageDownloadError
-              ? `download ${error.permanent ? 'permanently failed' : 'failed'}${error.status ? ` (HTTP ${error.status})` : ''}`
+              ? error.message.replace('IMAGE_DOWNLOAD_FAILED: ', `download ${error.permanent ? 'permanently failed' : 'failed'}: `)
               : String(error?.message || error)
           );
           // Continue with next image - don't fail entire article
@@ -298,9 +321,35 @@ export class ImageAltTextService {
   }
 
   /**
+   * How many characters the images of `html` add to its narration (injectImageNarrations in
+   * openai-tts.ts), for the audio estimate. An image that has a description counts its real
+   * length. The first audio makes the descriptions, so before it an image counts
+   * EXPECTED_NARRATION_CHARS. A decorative image never gets a description, and an image that
+   * failed at the last audio usually fails again: both count only their alt text, which is
+   * what the audio reads for them.
+   */
+  static narrationChars(
+    html: string | null | undefined,
+    data?: Partial<Pick<ImageAltTextData, 'descriptions' | 'failed_image_urls'>> | null,
+  ): number {
+    if (!html || !/<img\b/i.test(html)) return 0;
+    const descriptions = data?.descriptions || {};
+    const failed = new Set(data?.failed_image_urls || []);
+    let chars = 0;
+    let expected = 0;
+    for (const img of ImageAltTextService.extractImageUrls(html)) {
+      const description = descriptions[img.url] || descriptions[ImageAltTextService.normalizeUrl(img.url)];
+      if (description) chars += imageNarration(description).length;
+      else if (!failed.has(img.url) && !ImageAltTextService.isLikelyDecorativeImage(img)) expected++;
+      else if (img.existingAlt.trim().length > 3) chars += imageNarration(img.existingAlt).length;
+    }
+    return chars + expected * (expected <= FEW_IMAGES ? EXPECTED_NARRATION_CHARS.few : EXPECTED_NARRATION_CHARS.many);
+  }
+
+  /**
    * Extract all image URLs from HTML
    */
-  private extractImageUrls(html: string): ImageElement[] {
+  private static extractImageUrls(html: string): ImageElement[] {
     try {
       const dom = new JSDOM(html);
       const doc = dom.window.document;
@@ -332,13 +381,13 @@ export class ImageAltTextService {
    * Filter out decorative images using heuristics
    */
   private filterDecorativeImages(images: ImageElement[]): ImageElement[] {
-    return images.filter(img => !this.isLikelyDecorativeImage(img));
+    return images.filter(img => !ImageAltTextService.isLikelyDecorativeImage(img));
   }
 
   /**
    * Check if image is likely decorative (to skip processing)
    */
-  private isLikelyDecorativeImage(img: ImageElement): boolean {
+  private static isLikelyDecorativeImage(img: ImageElement): boolean {
     // 1. Size heuristics
     if (img.width && img.height) {
       if (img.width < 50 || img.height < 50) return true;
@@ -426,6 +475,9 @@ export class ImageAltTextService {
       }
       const mimeType = match[1];
       const data = match[2];
+      if (UNREADABLE_IMAGE_TYPES.test(mimeType)) {
+        throw new ImageDownloadError(`no vision model reads ${mimeType}`, true);
+      }
       const sizeMB = (data.length * 0.75) / (1024 * 1024); // base64 → bytes estimate
       console.log(`[ImageAltText] ✅ Using inline data URI: ${sizeMB.toFixed(2)}MB, type: ${mimeType}`);
       return { data, mimeType };
@@ -441,7 +493,7 @@ export class ImageAltTextService {
         signal: controller.signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          'Accept': IMAGE_ACCEPT,
           'Accept-Language': 'en-US,en;q=0.9',
           'Referer': new URL(imageUrl).origin,
         }
@@ -463,6 +515,10 @@ export class ImageAltTextService {
       }
 
       const contentType = response.headers.get('content-type') || 'image/jpeg';
+      if (UNREADABLE_IMAGE_TYPES.test(contentType)) {
+        (response.body as unknown as { destroy?: () => void } | null)?.destroy?.();
+        throw new ImageDownloadError(`the site sent ${contentType}, which no vision model reads: ${imageUrl}`, true);
+      }
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
 
@@ -661,7 +717,7 @@ export class ImageAltTextService {
   /**
    * Normalize URL for comparison (remove query params, fragments)
    */
-  private normalizeUrl(url: string): string {
+  private static normalizeUrl(url: string): string {
     try {
       // Remove query params and fragments
       return url.split('?')[0].split('#')[0];

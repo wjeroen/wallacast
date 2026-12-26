@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ContentItem, ContentVersion, Podcast, QueueItem, User, AuthTokens } from './types';
+import type { ContentItem, ContentVersion, ItemBookmark, Podcast, QueueItem, User, AuthTokens } from './types';
 import type { FeedEpisode } from './components/FeedCards';
 
 /** One item of the cached feed list (GET /podcasts/feed-items): an episode or article with its feed */
@@ -95,7 +95,7 @@ export type ContentUpdate = Omit<Partial<ContentItem>, 'audio_url' | 'summary'> 
   regenerate_transcript?: boolean;
 };
 
-type ErrorAnswer = { status?: number; data?: { error?: string; archive_submit_url?: string } };
+type ErrorAnswer = { status?: number; data?: { error?: string; archive_url?: string } };
 
 /** The server's answer to a failed request: its status and JSON body, when it sent one */
 export function errorAnswer(err: unknown): ErrorAnswer | undefined {
@@ -112,6 +112,9 @@ export const contentAPI = {
     api.get<ContentItem[]>('/content', { params }),
 
   getById: (id: number) => api.get<ContentItem>(`/content/${id}`),
+
+  // The bookmarks of every item that has them, for the library's Bookmarks filter
+  getBookmarks: () => api.get<Array<{ id: number; bookmarks: ItemBookmark[] }>>('/content/bookmarks'),
 
   // Batch poll for generation/summary status only (a few hundred bytes for the whole
   // batch). Used by the library's 2s poll while items generate, instead of getById per
@@ -192,6 +195,16 @@ export const contentAPI = {
 
   refetch: (id: number) =>
     api.post<{ message: string }>(`/content/${id}/refetch`),
+
+  // Highlights (highlights.ts): paragraphs of an article's text, or a podcast's or video's
+  // stretch of transcript. The answer holds the new html_content or highlights.
+  setMarks: (
+    id: number,
+    body:
+      | { blocks: Array<{ text: string; n: number }>; marked: boolean }
+      | { range: { from: number; to: number }; marked: true }
+      | { at: number; marked: false }
+  ) => api.post<{ html_content?: string; changed?: number; highlights?: Array<{ from: number; to: number }> }>(`/content/${id}/marks`, body),
 
   exportZip: (id: number) =>
     api.get(`/content/${id}/export`, { responseType: 'arraybuffer' }),
@@ -425,9 +438,9 @@ export interface TokenAlert {
 // Remote control of this app's player by the watch app (backend services/remote-control.ts)
 export interface RemoteCommand {
   id: number;
-  action: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'forward' | 'back' | 'shuffle' | 'speed' | 'archive' | 'unarchive' | 'star' | 'unstar';
+  action: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'forward' | 'back' | 'shuffle' | 'speed' | 'archive' | 'unarchive' | 'star' | 'unstar' | 'mark' | 'unmark';
   value?: boolean | number;
-  /** archive, unarchive, star, unstar: the item the watch showed */
+  /** archive, unarchive, star, unstar, mark, unmark: the item the watch showed */
   item_id?: number;
 }
 

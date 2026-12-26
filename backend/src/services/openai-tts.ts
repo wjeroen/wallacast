@@ -11,7 +11,7 @@ import { getAudioDuration } from './audio-utils.js';
 import { PROCESSING_CONFIG, SPEECH_BITRATE } from '../config/processing.js';
 import { getTTSClientForUser, getTTSOptionsForUser, getChatClientForJob, getUserSetting, pickRandomTTSVoice, chatInputCharCap } from './ai-providers.js';
 import { transcribeWithTimestamps } from './transcription.js';
-import { ImageAltTextService } from './image-alt-text.js';
+import { ImageAltTextService, imageNarration } from './image-alt-text.js';
 import { generateLLMAlignment } from './llm-alignment.js';
 import { resolveCustomPrompt } from './prompt-resolver.js';
 import { settingsNarrateComments } from './auto-audio.js';
@@ -553,7 +553,7 @@ function injectImageNarrations(html: string, imageDescriptions: { [url: string]:
       let replacementNode;
       if (description) {
           replacementNode = doc.createElement('p');
-          replacementNode.textContent = `An image is displayed showing ${description}. End of the image description.`;
+          replacementNode.textContent = imageNarration(description);
       } else {
           // If no description and no alt text, remove the image entirely
           // to prevent "An image is shown here" spam for decorative icons.
@@ -612,25 +612,79 @@ function formatCommentsForNarration(comments: Comment[], isReply: boolean = fals
   return narration;
 }
 
-// A conversational reply instead of a script must fail LOUDLY. Seen 2026-07-15
-// on a huge article: the model answered "this document is extremely long, shall
-// I convert it in parts?" and that reply was narrated verbatim into the audio.
-// This error class bypasses the htmlToNarrationText fallback so the generation
-// fails with a clear message instead of producing garbage audio.
+// A reply that is not a script must never be narrated. Seen 2026-07-15 on a huge
+// article: the model answered "this document is extremely long, shall I convert
+// it in parts?" and that reply was narrated verbatim into the audio. Seen on a
+// 13k-character LessWrong post: on 2026-12-14 gpt-6-luna scripted only its first
+// quarter (the audio jumped to the comments), and on 2026-12-16 it answered in
+// 7 seconds with far less. Neither reply nor its finish_reason was logged then.
+// Such a reply gets one more try (user decision 2026-12-17), then this error,
+// which bypasses the generic "scriptwriter failed" wrapper so the error shows
+// what the model actually sent back.
 class NarrationScriptError extends Error {}
 
-// A real script is roughly as long as the input text (it's a verbatim
-// transformation); a refusal/question is a few short paragraphs. Flag output
-// that is drastically shorter than the input, when it is either tiny or reads
-// conversationally.
-function assertLooksLikeScript(script: string, inputTextLength: number): void {
+// What the scriptwriter sent back: its text, why it stopped, and its refusal
+// (OpenAI fills `refusal` instead of the text when the model declines).
+interface ScriptReply {
+  text: string;
+  finishReason?: string | null;
+  refusal?: string | null;
+}
+
+function scriptReplyOf(response: any): ScriptReply {
+  const choice = response?.choices?.[0];
+  return {
+    text: choice?.message?.content || '',
+    finishReason: choice?.finish_reason ?? null,
+    refusal: choice?.message?.refusal || null,
+  };
+}
+
+// The error for the player banner and the library card: the facts and the
+// model's own words, no guess at the cause.
+export function notAScriptMessage(reply: ScriptReply, articleChars: number, modelId: string, tries = 1): string {
+  const quote = (t: string) => {
+    const oneLine = t.replace(/\s+/g, ' ').trim();
+    return oneLine.length > 300 ? `${oneLine.slice(0, 300)}...` : oneLine;
+  };
+  const stopped = reply.finishReason && reply.finishReason !== 'stop' ? ` It stopped with "${reply.finishReason}".` : '';
+  const model = `The narration model (${modelId})`;
+  let what: string;
+  if (reply.refusal) {
+    what = `${model} refused to write the script: "${quote(reply.refusal)}"`;
+  } else if (!reply.text.trim()) {
+    what = `${model} sent back an empty reply.${stopped}`;
+  } else {
+    what = `${model} sent back ${reply.text.length.toLocaleString('en-US')} characters for an article of ${articleChars.toLocaleString('en-US')}: "${quote(reply.text)}"${stopped}`;
+  }
+  const again = tries > 1 ? ` That was its answer on try ${tries} of ${tries}.` : '';
+  return reply.text.trim() ? `${what}${again} Generation stopped, so this reply was not narrated.` : `${what}${again} Generation stopped.`;
+}
+
+// Why a reply is not a usable script, or null when it is one.
+//  - The provider cut it off (finish_reason "length" or "content_filter"): it is
+//    incomplete whatever its length.
+//  - It is drastically shorter than the input, and tiny or conversational. A real
+//    script is roughly as long as the input text (it is a verbatim transformation),
+//    and a refusal or question is a few short paragraphs. A plain length ratio is
+//    not enough on its own: pages with menus and footers left in (Bloomberg,
+//    China Daily) give real scripts of 20 to 35% of the page text.
+export function notAScriptReason(reply: ScriptReply, html: string): string | null {
+  if (reply.finishReason === 'length' || reply.finishReason === 'content_filter') {
+    return `was cut off (finish_reason=${reply.finishReason})`;
+  }
+  const script = reply.text;
+  const inputTextLength = html.replace(/<[^>]+>/g, ' ').length;
   const conversational = /\b(would you like|shall i|do you want me|please confirm|which (one |option )?(do )?you prefer|i can do this)\b/i;
   const suspiciouslyShort = inputTextLength > 10000 && script.length < inputTextLength * 0.25;
   if (suspiciouslyShort && (script.length < 4000 || conversational.test(script))) {
-    throw new NarrationScriptError(
-      'The narration model replied conversationally instead of producing the script (it likely balked at the article length). Generation was stopped so the reply would not be narrated. Try again.'
-    );
+    return `is far too short (${script.length} characters for ${inputTextLength} of input)`;
   }
+  return null;
+}
+
+function articleTextChars(html: string): number {
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
 }
 
 // An average LONG article runs ~8-10k words, which lands around 75k characters
@@ -665,10 +719,11 @@ function splitBodyForScripting(body: any, targetChars: number): string[] {
   return chunks;
 }
 
-// One scriptwriter call over one piece of HTML, with the image-preservation
-// validation + retry and the conversational-reply guard. `part` is set when
-// the piece is one chunk of a longer article.
-async function scriptHtmlOnce(
+// The script of one piece of HTML: a scriptwriter call (requestScript), and when
+// its reply is not a usable script (notAScriptReason), one more call. A second
+// failure throws NarrationScriptError with that reply. `part` is set when the
+// piece is one chunk of a longer article.
+export async function scriptHtmlOnce(
   userId: number,
   html: string,
   openai: any,
@@ -678,13 +733,40 @@ async function scriptHtmlOnce(
   part?: { index: number; total: number }
 ): Promise<string> {
   const partLabel = part ? ` (part ${part.index + 1}/${part.total})` : '';
+  const TRIES = 2;
+  for (let attempt = 1; ; attempt++) {
+    const { reply, scriptBody } = await requestScript(userId, html, openai, modelId, extraParams, systemPrompt, partLabel, part);
+    const problem = notAScriptReason(reply, html);
+    if (!problem) return scriptBody;
+    console.error(`[TTS] Scriptwriter reply${partLabel} ${problem}, try ${attempt} of ${TRIES}, finish_reason=${reply.finishReason ?? '-'}, refusal=${reply.refusal ? JSON.stringify(reply.refusal) : '-'}`);
+    console.error(`[TTS] === SCRIPTWRITER REPLY${partLabel} (first 4000 chars) ===`);
+    console.error(reply.text.slice(0, 4000));
+    console.error('[TTS] === END REPLY ===');
+    if (attempt >= TRIES) {
+      throw new NarrationScriptError(notAScriptMessage(reply, articleTextChars(html), modelId, attempt));
+    }
+    console.warn(`[TTS] Asking ${modelId} once more${partLabel}`);
+  }
+}
+
+// One scriptwriter call over one piece of HTML, with the image-preservation
+// validation and its retry.
+async function requestScript(
+  userId: number,
+  html: string,
+  openai: any,
+  modelId: string,
+  extraParams: Record<string, any>,
+  systemPrompt: string,
+  partLabel: string,
+  part?: { index: number; total: number }
+): Promise<{ reply: ScriptReply; scriptBody: string }> {
   const partAddendum = part
     ? `\n\nIMPORTANT: You are converting PART ${part.index + 1} of ${part.total} of one long article. The converted parts will be concatenated in order. Convert ONLY the text provided below, completely and in order. Do not add any introduction, recap, transition into or out of the part, or closing remarks. Start directly with the converted content.`
     : '';
 
   const inputImageCount = (html.match(/An image is displayed showing.*?\./gs) || []).length;
   console.log(`[TTS] Input HTML${partLabel} contains ${inputImageCount} image narration(s)`);
-  const inputTextLength = html.replace(/<[^>]+>/g, ' ').length;
 
   const response = await openai.chat.completions.create({
     model: modelId,
@@ -700,7 +782,9 @@ async function scriptHtmlOnce(
     ],
   });
 
-  let scriptBody = response.choices[0]?.message?.content || '';
+  let reply = scriptReplyOf(response);
+  let scriptBody = reply.text;
+  console.log(`[TTS] Scriptwriter reply${partLabel}: ${scriptBody.length} chars, finish_reason=${reply.finishReason ?? '-'}, tokens_out=${response?.usage?.completion_tokens ?? '?'}`);
 
   // Validation and Retry
   const outputImageCount = (scriptBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
@@ -728,16 +812,20 @@ async function scriptHtmlOnce(
       ],
     });
 
-    const retryBody = retryResponse.choices[0]?.message?.content || '';
+    const retryReply = scriptReplyOf(retryResponse);
+    const retryBody = retryReply.text;
+    console.log(`[TTS] Scriptwriter image retry reply${partLabel}: ${retryBody.length} chars, finish_reason=${retryReply.finishReason ?? '-'}`);
     const retryImageCount = (retryBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
 
     if (retryImageCount > outputImageCount) {
       console.log(`[TTS] ✅ Retry succeeded: ${retryImageCount} image(s) preserved`);
+      reply = retryReply;
       scriptBody = retryBody;
     } else {
       console.error(`[TTS] ❌ Retry failed: only ${retryImageCount} image(s)`);
       // Use retry body anyway if it's not worse
       if (retryImageCount >= outputImageCount) {
+        reply = retryReply;
         scriptBody = retryBody;
       }
     }
@@ -748,8 +836,7 @@ async function scriptHtmlOnce(
     console.log('[TTS] ✓ Image narrations preserved correctly');
   }
 
-  assertLooksLikeScript(scriptBody, inputTextLength);
-  return scriptBody;
+  return { reply, scriptBody };
 }
 
 async function scriptArticleForListening(userId: number, htmlContent: string, openai: any, modelId: string, extraParams: Record<string, any> = {}): Promise<string> {
@@ -814,9 +901,7 @@ export class TTSError extends Error {
 }
 
 function ttsProviderName(baseURL: string): string {
-  if (baseURL.includes('deepinfra')) return 'DeepInfra';
-  if (baseURL.includes('openrouter')) return 'OpenRouter';
-  return 'OpenAI';
+  return baseURL.includes('openrouter') ? 'OpenRouter' : 'DeepInfra';
 }
 
 // True when the provider was overloaded, not broken: a 429 (DeepInfra also sends it when one
@@ -845,7 +930,7 @@ export async function generateArticleAudio(
   let provider: string | null = null;
   try {
     const userSettings = await getTTSOptionsForUser(userId);
-    let targetModel = userSettings.model || 'gpt-4o-mini-tts';
+    let targetModel = userSettings.model;
     let targetVoice = options.voice || userSettings.voice;
 
     // Voice variety: if the user selected multiple voices, pick one at random for this
@@ -863,12 +948,12 @@ export async function generateArticleAudio(
     const tts = await getTTSClientForUser(userId, targetModel);
 
     if (!tts) {
-      throw new Error('No AI API key set. Please configure OpenAI, DeepInfra, or OpenRouter in Settings.');
+      throw new Error('Audio needs a DeepInfra or OpenRouter API key for the Kokoro voices. Please add one in Settings.');
     }
     const openai = tts.client;
     provider = ttsProviderName(openai.baseURL);
-    // The router may rewrite the model id (e.g. 'openai/gpt-4o-mini-tts' when routed via
-    // OpenRouter). Use it for the API calls below.
+    // The router may rewrite the model id ('hexgrad/kokoro-82m' via OpenRouter). Use it for
+    // the API calls below.
     targetModel = tts.model;
 
     const textChunks = splitTextIntoChunks(articleText, PROCESSING_CONFIG.tts.chunkSize);
@@ -1345,14 +1430,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
       ['transcribing', 95, contentId]
     );
 
-    // Whisper prompt: keep it minimal. Whisper's prompt only influences the first
-    // ~30-60 seconds of audio, so adding metadata about comments (which appear at
-    // the end) does nothing. Just pass an empty string. For chunked transcription
-    // the continuity strategy (previous chunk text) works better than static metadata.
-    const whisperPrompt = '';
-    console.log(`[TTS] Whisper prompt: empty (relying on continuity strategy for chunked audio)`);
-
-    const readAlong = transcribeWithTimestamps(audioBuffer, content.user_id, whisperPrompt)
+    const readAlong = transcribeWithTimestamps(audioBuffer, content.user_id)
       .then(async (transcriptResult) => {
           // Fix Whisper dropping the title: if the first word starts after 3s,
           // Whisper likely "consumed" the title (because the prompt matches the

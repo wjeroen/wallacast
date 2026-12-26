@@ -362,9 +362,11 @@ export function extractContentElements(
     return elements;
   }
 
+  let numberedNote: Element | null = null;
   for (const el of topLevelBlocks) {
     const tagName = el.tagName.toLowerCase();
     const text = (el.textContent || '').trim();
+    const firstNew = elements.length;
 
     if (tagName === 'img') {
       const src = el.getAttribute('src') || '';
@@ -507,6 +509,22 @@ export function extractContentElements(
         });
       } else if (text) {
         elements.push({ type: 'paragraph', html: (el as Element).outerHTML, text });
+      }
+    }
+
+    // Substack puts a footnote's number next to the note, outside every block:
+    //   <div class="footnote"><a id="footnote-3" class="footnote-number">3</a>
+    //     <div class="footnote-content"><p>the note</p></div></div>
+    // so the blocks alone lose the number, and with it the id that the number in the text
+    // links to. Put the note's own wrapper back around each block, with the number on the
+    // first one. The block itself stays the same, because the bookmarks compare its text
+    // with the article's (marking.ts).
+    const note = el.closest('div.footnote');
+    const number = note?.querySelector(':scope > a.footnote-number');
+    if (note && number) {
+      for (const part of elements.slice(firstNew)) {
+        part.html = `<div class="footnote">${note === numberedNote ? '' : number.outerHTML}<div class="footnote-content">${part.html}</div></div>`;
+        numberedNote = note;
       }
     }
   }

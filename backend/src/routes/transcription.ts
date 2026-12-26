@@ -1,7 +1,6 @@
 import express from 'express';
 import { query } from '../database/db.js';
 import { transcribeWithTimestamps } from '../services/transcription.js';
-import { buildWhisperPrompt } from '../services/whisper-prompt.js';
 import { shouldCachePodcastHost } from '../services/podcast-cache.js';
 import { summarizeAfterTranscript } from '../services/summarizer.js';
 import { reserveMinutes, episodeMinutes } from '../services/token-limits.js';
@@ -69,16 +68,8 @@ router.post('/content/:id', async (req, res) => {
 
     console.log('Starting transcription for content:', id, 'audio_url:', content.audio_url);
 
-    // Build Whisper prompt so it recognizes title, author, comment headers
-    const whisperPrompt = buildWhisperPrompt({
-      title: content.title,
-      author: content.author,
-      published_at: content.published_at,
-      comments: content.comments,
-    });
-
     // Start transcription in background (don't await)
-    transcribeWithTimestamps(content.audio_url, req.user!.userId, whisperPrompt,
+    transcribeWithTimestamps(content.audio_url, req.user!.userId,
       content.type === 'podcast_episode' ? { id: Number(id), cacheHost: shouldCachePodcastHost(content.audio_url) } : undefined)
       .then(async (result) => {
         console.log('Transcription complete, length:', result.text.length, 'words:', result.words.length);

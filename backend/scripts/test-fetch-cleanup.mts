@@ -24,6 +24,7 @@ import {
   normalizeSidenotes,
   isArchiveMirrorUrl,
   authorFromJsonLd,
+  bylineAuthor,
   isArchiveSnapshot,
   isCommentArea,
   removeCommentAreas,
@@ -42,7 +43,7 @@ import {
   isLoginWall,
   hasNoText,
   dpgPrivacyGateCallback,
-  archiveSubmitUrl,
+  archivedCopyUrl,
   isPaidPreview,
   storyTextChars,
   copyProblem,
@@ -55,7 +56,7 @@ import {
   parseSubstackPreloads,
   removePageLeftovers,
 } from '../src/services/article-fetcher.js';
-import { newestArchiveCopy } from '../src/services/url-guard.js';
+import { newestArchiveCopy, newestArchiveCopyIn, ArchivePhBlockedError } from '../src/services/url-guard.js';
 
 // --- 0. JSON-LD author fallback ----------------------------------------------------
 const ld = (json: string) =>
@@ -78,6 +79,12 @@ assert.equal(
 );
 assert.equal(authorFromJsonLd(ld('{ this is not json')), undefined, 'a malformed block is skipped, not thrown');
 assert.equal(authorFromJsonLd(new JSDOM('<p>no script</p>').window.document), undefined, 'no block, no author');
+const byline = (html: string, names: string[] = []) => bylineAuthor(new JSDOM(`<div>${html}</div>`).window.document.querySelector('div')!, names);
+const register = '\n <span>Jessica Lyons</span>\n <a><span>Jessica</span>\n <span>Lyons</span></a>\n <span>Cybersecurity Editor</span>\n';
+assert.equal(byline(register, ['Jessica Lyons']), 'Jessica Lyons', 'The Register: the name once, without the job title');
+assert.equal(byline('By\n Ada Lovelace and\n Alan Turing', ['Ada Lovelace', 'Alan Turing']), 'Ada Lovelace, Alan Turing', 'every name stays');
+assert.equal(byline('Ada Lovelace,\n editor', ['The Site']), 'Ada Lovelace, editor', 'other names in the schema block: the box, on one line');
+assert.equal(byline(' Ada Lovelace and Alan Turing ', ['Ada Lovelace']), 'Ada Lovelace and Alan Turing', 'a box of one line stays as it is');
 
 const dir = process.argv[2];
 
@@ -426,8 +433,18 @@ const dir = process.argv[2];
   const captcha = '<!DOCTYPE html><html lang="en"><head><title>Human Verification</title>'
     + '<script src="https://x.token.awswaf.com/challenge.js"></script></head><body><div id="captcha-container"></div></body></html>';
   assert.equal(isBotCheckPage(captcha), true, "AWS WAF's Human Verification captcha is a bot check");
-
-  assert.equal(archiveSubmitUrl(article), 'https://archive.ph/?run=1&url=' + encodeURIComponent(article), 'the archive.ph link carries the address');
+  // archive.ph's answer to Railway (2026-12-19 and 21), HTTP 200 under the title "archive.ph"
+  const archiveCaptcha = '<!DOCTYPE html><html><head><title>archive.ph</title></head><body><h1>One more step</h1>'
+    + '<h2>Please complete the security check to access</h2><div class="g-recaptcha"></div>'
+    + '<h2>Why do I have to complete a CAPTCHA?</h2><p>Completing the CAPTCHA proves you are a human and gives you temporary access to the web property.</p>'
+    + '<h2>What can I do to prevent this in the future?</h2><p>If you are on a personal connection, like at home, you can run an anti-virus scan on your device to make sure it is not infected with malware.</p></body></html>';
+  assert.equal(isBotCheckPage(archiveCaptcha), true, "archive.ph's \"One more step\" captcha is a bot check");
+  const archiveError = noCopyError('https://archive.ph/eU1Yy', 'bot check', false);
+  assert.equal(archiveError.message, 'archive.ph blocks Wallacast.', 'an archive link names the archive');
+  assert.equal(archiveError.archiveUrl, 'https://archive.ph/eU1Yy', 'and offers that same copy, to save with the browser button');
+  // From a home connection archive.ph answered "Too Many Requests" with HTTP 200 (2026-12-21)
+  assert.equal(hasNoText('<html><body>Too Many Requests</body></html>'), true, 'a "Too Many Requests" answer has no text');
+  assert.equal(archivedCopyUrl('https://www.wsj.com/a?mod=x&utm_source=y&fbclid=z#part'), 'https://archive.ph/newest/https://www.wsj.com/a?mod=x', 'the archived copy, without the tracking parts');
   console.log('✅ Consent gates, login forms, captchas and empty pages');
 }
 
@@ -466,6 +483,14 @@ const dir = process.argv[2];
     'a single copy is both first and last'
   );
   assert.equal(newestArchiveCopy('<https://a.be/x>; rel="original"'), null, 'a timemap without copies gives none');
+  // Since 2026-12 archive.ph answers its timemap with its CAPTCHA page or "Too Many Requests",
+  // both with HTTP 200 (a home connection, 21/12). Neither may read as "no copy"
+  assert.equal(newestArchiveCopyIn(timemap), 'https://archive.ph/20260203192713/https://www.hln.be/binnenland/x~adfc0aaa/', 'a timemap still gives its newest copy');
+  assert.equal(newestArchiveCopyIn('<https://a.be/x>; rel="original"'), null, 'and a timemap without copies none');
+  const captchaPage = '<html><head><title>archive.ph</title></head><body><h2>One more step</h2><p>Please complete the security check to access</p><p>Why do I have to complete a CAPTCHA?</p></body></html>';
+  assert.throws(() => newestArchiveCopyIn(captchaPage), (e: unknown) => e instanceof ArchivePhBlockedError, 'the CAPTCHA page is archive.ph blocking us');
+  assert.throws(() => newestArchiveCopyIn('<h1>Too Many Requests</h1>    '), /Too Many Requests/, '"Too Many Requests" is an error');
+  assert.ok(!(((): unknown => { try { newestArchiveCopyIn('Too Many Requests'); } catch (e) { return e; } })() instanceof ArchivePhBlockedError), 'but not a block');
   console.log('✅ Paid previews without a selector, and archive.ph timemaps');
 }
 
@@ -496,18 +521,13 @@ const dir = process.argv[2];
   assert.match(copyProblem(longer, 'paywall', 850)?.reason || '', /^the same preview/, 'but not 1,000 characters past an 850-character preview');
 
   const knack = 'https://www.knack.be/nieuws/wereld/europa/frankrijk-is-de-nieuwe-zieke-man-van-europa-kan-belgie-besmet-raken/';
-  const onlyPreview = noCopyError(knack, 'bot check', true);
-  assert.equal(
-    onlyPreview.message,
-    "This site blocks automated reading with a bot check, and archive.ph's copy holds only a preview of the article. Knack sends paid articles only to subscribers.",
-    'a preview on archive.ph says so, and names Knack'
-  );
-  assert.equal(onlyPreview.archiveSubmitUrl, null, 'and offers no archive link');
-  const hln = noCopyError('https://www.hln.be/binnenland/x~adfc0aaa/', 'paywall', true);
-  assert.equal(hln.message, "This article is behind a paywall, and archive.ph's copy holds only a preview of the article.", 'other sites get no Knack note');
+  const onlyPreview = noCopyError(knack, 'paywall', true);
+  assert.equal(onlyPreview.message, 'This article is behind a paywall. The archived copy is only a preview.', 'a preview on archive.ph says so');
+  assert.equal(onlyPreview.archiveUrl, null, 'and offers no archived copy');
   const noCopy = noCopyError(knack, 'login', false);
-  assert.equal(noCopy.message, 'This article is behind a login, and no other copy of the article could be found.', 'without a copy the message stays');
-  assert.equal(noCopy.archiveSubmitUrl, archiveSubmitUrl(knack), 'and offers the archive link');
+  assert.equal(noCopy.message, 'This article is behind a login.', 'else the reason alone');
+  assert.equal(noCopy.archiveUrl, archivedCopyUrl(knack), 'with the archived copy');
+  assert.equal(noCopyError(knack, 'bot check', false).message, 'This site blocks Wallacast.');
   console.log('✅ Teaser copies, and the error without an archive link');
 }
 
