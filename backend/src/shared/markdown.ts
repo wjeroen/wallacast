@@ -378,8 +378,6 @@ export function htmlToMarkdown(html: string): string {
   const mathTexts = preprocessForExport(doc);
   const footnotes = extractFootnotes(doc);
   let md = turndownService.turndown(doc.body.innerHTML).trim();
-  // Turn the inline marker tokens left by extractFootnotes into `[^n]`.
-  md = md.replace(/XWCFNREFX(\d+)X/g, (_m, n) => `[^${n}]`);
   if (footnotes.length > 0) {
     md = md.trim() + '\n\n' + footnotes
       .map((f) => {
@@ -391,10 +389,53 @@ export function htmlToMarkdown(html: string): string {
       })
       .join('\n\n');
   }
+  // Turn the inline marker tokens left by extractFootnotes into `[^n]`, also those inside a
+  // note that points at another note.
+  md = md.replace(/XWCFNREFX(\d+)X/g, (_m, n) => `[^${n}]`);
   // Swap the math tokens for their TeX only now, AFTER every turndown pass (the body above
   // and the footnote bodies inside extractFootnotes), so no pass can escape the TeX.
   md = md.replace(/XWCMATHX(\d+)X/g, (_m, i) => mathTexts[Number(i)] ?? '');
   return md.trim();
+}
+
+// The links of a footnote. The number in the text points at the note: #fn1, #fn:1, #fn-side-1
+// (most sites), #footnote-1 (Substack, Anthropic), #citation-bottom-1 and #user-content-fn-1
+// (OpenAI), #note-1 (alignment.openai.com). The note links back to the text: #fnref1,
+// #footnote-anchor-1, #footnote-ref-1, #citation-top-1, #note-ref-1.
+const NOTE_LINK = /^#(user-content-)?(fn(?!ref)|footnote-(?!anchor|ref)|citation-bottom-|note-(?!ref))/i;
+const BACK_LINK = /^#(user-content-)?(fnref|footnote-(anchor|ref)|citation-top-|note-ref)/i;
+
+/** What a footnote's number in the text says, without brackets: "1", "*". Empty when it is no such mark. */
+export function footnoteLabel(text: string | null): string {
+  const label = (text || '').replace(/[\s[\]()]/g, '');
+  return /^(\d{1,3}|[a-z]{1,2}|[*†‡§¶]{1,3})$/i.test(label) ? label : '';
+}
+
+/** A number in the text that points at a note. The two rarer addresses could also be a plain
+ *  link to a part of the page, so those need a number as their text. */
+export function isNoteLink(a: Element): boolean {
+  const href = a.getAttribute('href') || '';
+  return NOTE_LINK.test(href) && (/^#(fn|footnote-)/i.test(href) || footnoteLabel(a.textContent) !== '');
+}
+
+/** The id of a note, as its links name it */
+export function isNoteId(id: string): boolean {
+  return NOTE_LINK.test('#' + id);
+}
+
+/** The link in a note that goes back to the text */
+export function isNoteBackLink(a: Element): boolean {
+  return BACK_LINK.test(a.getAttribute('href') || '');
+}
+
+/** The number some sites print in front of a note themselves, in a <span> of its own:
+ *  <span>01</span>The note (Anthropic), <span>1</span><div>The note</div> (OpenAI) */
+export function printedNoteNumber(note: Element, label: string): Element | null {
+  const first = note.firstElementChild;
+  if (!first || first.tagName !== 'SPAN' || !/^\d+$/.test(label)) return null;
+  const before = first.previousSibling?.textContent || '';
+  const text = (first.textContent || '').trim();
+  return !before.trim() && /^\d+$/.test(text) && Number(text) === Number(label) ? first : null;
 }
 
 interface ExtractedFootnote {
@@ -409,16 +450,11 @@ interface ExtractedFootnote {
 // elements are removed and returned so the caller can append `[^n]: ...` lines. References are
 // renumbered 1..N by first appearance; back-reference carets are dropped.
 function extractFootnotes(doc: Document): ExtractedFootnote[] {
-  const isForwardRef = (href: string | null): boolean =>
-    !!href && /^#(fn(?!ref)|footnote-(?!anchor))/i.test(href);
-
-  const markers = Array.from(doc.querySelectorAll('a[href^="#"]')).filter((a) =>
-    isForwardRef(a.getAttribute('href'))
-  );
+  const markers = Array.from(doc.querySelectorAll('a[href^="#"]')).filter(isNoteLink);
   if (markers.length === 0) return [];
 
   const targetToNum = new Map<string, number>();
-  const order: Array<{ id: string; n: number }> = [];
+  const order: Array<{ id: string; n: number; label: string }> = [];
   let counter = 0;
 
   for (const a of markers) {
@@ -426,7 +462,7 @@ function extractFootnotes(doc: Document): ExtractedFootnote[] {
     if (!id) continue;
     if (!targetToNum.has(id)) {
       targetToNum.set(id, ++counter);
-      order.push({ id, n: counter });
+      order.push({ id, n: counter, label: footnoteLabel(a.textContent) });
     }
     const n = targetToNum.get(id)!;
     // Replace the whole <sup> wrapper if it only holds this marker, else just the <a>.
@@ -438,7 +474,7 @@ function extractFootnotes(doc: Document): ExtractedFootnote[] {
   const footnotes: ExtractedFootnote[] = [];
   const parents = new Set<Element>();
 
-  for (const { id, n } of order) {
+  for (const { id, n, label } of order) {
     let def = doc.getElementById(id);
     if (!def) continue;
     // Substack hangs the id on the little number link, not on the note itself:
@@ -457,8 +493,9 @@ function extractFootnotes(doc: Document): ExtractedFootnote[] {
     ) {
       def = def.parentElement;
     }
-    // Drop back-reference links (and their <sup> wrappers).
-    def.querySelectorAll('a[href^="#fnref"], a[href^="#footnote-anchor"]').forEach((back) => {
+    // Drop back-reference links (and their <sup> wrappers), and the number the site printed itself.
+    printedNoteNumber(def, label)?.remove();
+    Array.from(def.querySelectorAll('a[href^="#"]')).filter(isNoteBackLink).forEach((back) => {
       const sup = back.closest('sup');
       (sup && (sup.textContent || '').trim() === (back.textContent || '').trim() ? sup : back).remove();
     });
@@ -557,12 +594,15 @@ export function markdownToHtml(markdown: string): string {
     }
     md = kept.join('\n');
   }
+  const linkNotes = (text: string) => text.replace(/\[\^([^\]]+)\]/g, (whole, key) => {
+    const k = String(key).trim();
+    if (!footnoteDefs.has(k)) return whole;
+    return `<sup class="footnote-ref" id="fnref-${k}"><a href="#fn-${k}">[${k}]</a></sup>`;
+  });
   if (footnoteDefs.size > 0) {
-    md = md.replace(/\[\^([^\]]+)\]/g, (whole, key) => {
-      const k = String(key).trim();
-      if (!footnoteDefs.has(k)) return whole;
-      return `<sup class="footnote-ref" id="fnref-${k}"><a href="#fn-${k}">[${k}]</a></sup>`;
-    });
+    md = linkNotes(md);
+    // A note can point at another note
+    footnoteDefs.forEach((body, key) => footnoteDefs.set(key, linkNotes(body)));
   }
 
   let rawHtml = marked.parse(md, { gfm: true, async: false }) as string;

@@ -13,6 +13,7 @@
 // deliberate trade: no YouTube/Twitter embeds, but no clickjacking or phishing frames either.
 
 import DOMPurify from 'dompurify';
+import { markFootnotes } from './footnotes';
 
 // Interactive form controls are page furniture, never article text, and DOMPurify allows them
 // by default. Without the site's own stylesheet they render as bare widgets in the reader:
@@ -37,7 +38,7 @@ DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
 // Strict: for third-party COMMENTS and podcast descriptions, which never need a stylesheet.
 export function safeHtml(dirty: string | null | undefined): string {
   if (!dirty) return '';
-  return DOMPurify.sanitize(dirty, { ADD_ATTR: ['target'], FORBID_TAGS });
+  return DOMPurify.sanitize(markFootnotes(dirty), { ADD_ATTR: ['target'], FORBID_TAGS });
 }
 
 // Rich: for ARTICLE BODIES. Same as safeHtml but also keeps <style>, because LessWrong /
@@ -45,5 +46,5 @@ export function safeHtml(dirty: string | null | undefined): string {
 // still sanitizes the CSS inside that <style> (it strips expression(), url(javascript:), etc.).
 export function safeArticleHtml(dirty: string | null | undefined): string {
   if (!dirty) return '';
-  return DOMPurify.sanitize(dirty, { ADD_TAGS: ['style'], ADD_ATTR: ['target'], FORBID_TAGS });
+  return DOMPurify.sanitize(markFootnotes(dirty), { ADD_TAGS: ['style'], ADD_ATTR: ['target'], FORBID_TAGS });
 }

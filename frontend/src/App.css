@@ -3869,58 +3869,55 @@ button {
   object-fit: contain;
 }
 
-/* Footnotes. Inline reference markers + the definition section at the end (clickable). */
-.article-content sup.footnote-ref a {
-  color: var(--accent-text);
-  text-decoration: none;
-  cursor: pointer;
+/* Footnotes, one look for every site (footnotes.ts puts the classes on): a small raised number
+   in the text, and the number in front of its note, which goes back to the text. .wc-note-own is
+   a site's own mark (^, a list number, brackets), which only stays for the block's text. */
+:is(.article-content, .comment-content) .wc-note-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.article-content .footnotes {
-  margin-top: 2rem;
-  font-size: 0.9em;
-}
-.article-content .footnotes hr {
-  border: none;
-  border-top: 1px solid var(--bg-hover);
-  margin: 1rem 0;
-}
-.article-content .footnotes ol {
-  padding-left: 1.5rem;
-  color: var(--t2);
-}
-.article-content .footnotes li {
-  margin: 0.4em 0;
-}
-.article-content .footnote-backref {
-  color: var(--accent-text);
-  text-decoration: none;
-  margin-left: 0.35em;
-  cursor: pointer;
-}
-
-/* Substack's own footnotes: the number in front of its note, and a small raised number in the
-   text, as other sites have. `div.`, because metr.org gives the number in the text the class
-   "footnote". */
-.article-content div.footnote {
+:is(.article-content, .comment-content) .wc-note {
   position: relative;
-}
-.article-content div.footnote > .footnote-number {
-  position: absolute;
-  left: 0;
-  text-decoration: none;
-}
-.article-content div.footnote > .footnote-content {
+  margin: 1em 0;
   padding-left: 1.75em;
 }
-.article-content div.footnote > .footnote-content > :first-child {
+:is(.article-content, .comment-content) :is(.wc-note, .wc-note > div) > p:first-of-type {
   margin-top: 0;
 }
-.article-content a.footnote-anchor {
-  margin-left: 0.1em;
+:is(.article-content, .comment-content) :is(.wc-note, .wc-note > div) > :last-child {
+  margin-bottom: 0;
+}
+:is(.article-content, .comment-content) a:is(.wc-note-mark, .wc-note-number) {
+  text-decoration: none;
+}
+:is(.article-content, .comment-content) a.wc-note-mark {
+  margin: 0 0.1em;
   font-size: 0.75em;
   line-height: 0;
   vertical-align: super;
-  text-decoration: none;
+}
+.wc-note-number,
+.wc-note:not(:has(.wc-note-number))::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.wc-note-mark::before,
+.wc-note-number::before,
+.wc-note:not(:has(.wc-note-number))::before {
+  content: attr(data-wc-note);
+}
+.wc-note:not(:has(.wc-note-number))::before {
+  color: #3b82f6;
+}
+.wc-note-own,
+.footnotes > hr:first-child {
+  display: none;
+}
+.wc-note-plain {
+  font: inherit;
+  vertical-align: baseline;
 }
 
 /* Stretch images to the column width by default, but ONLY when no explicit width is set.
