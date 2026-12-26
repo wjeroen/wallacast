@@ -538,7 +538,7 @@ assert.equal(findItem(mixed, { audioUrls: ['/api/content/20/audio'] })!.item.id,
 console.log('✅ podcast (audio) and text (title) lookup');
 
 // ---- 4b. archive mirrors: the original URL, and the two source properties ----------------
-const { archivedOriginalUrl, sourceUrls } = await import('../src/shared/format.ts');
+const { archivedOriginalUrl, siteWithoutAuthor, sourceUrls } = await import('../src/shared/format.ts');
 const { isArchiveMirrorUrl } = await import('../src/services/article-fetcher.ts');
 assert.equal(
   archivedOriginalUrl('https://archive.ph/2026.05.01-120000/https://www.wsj.com/x?a=1'),
@@ -552,6 +552,12 @@ assert.equal(
 );
 assert.equal(archivedOriginalUrl('https://archive.is/aBc12'), null, 'a short-code snapshot carries no original');
 assert.equal(archivedOriginalUrl('https://example.com/a'), null, 'not an archive host');
+// The watch shows the website only for an item without an author and without a show
+assert.equal(siteWithoutAuthor({ author: null, url: 'https://www.anthropic.com/news/x' }), 'anthropic.com', 'no author: the website');
+assert.equal(siteWithoutAuthor({ author: '', url: 'https://archive.ph/newest/https://www.wsj.com/x' }), 'wsj.com', 'an archive copy: the original website');
+assert.equal(siteWithoutAuthor({ author: 'Ajeya Cotra', url: 'https://acotra.substack.com/p/x' }), null, 'an author wins');
+assert.equal(siteWithoutAuthor({ author: null, podcast_show_name: 'A show', url: 'https://a.b/c.mp3' }), null, 'a show wins');
+assert.equal(siteWithoutAuthor({ author: null, url: null }), null, 'nothing to show');
 assert.equal(archivedOriginalUrl('not a url'), null);
 assert.equal(archivedOriginalUrl(null), null);
 assert.equal(archivedOriginalUrl('https://archive.is/2026/https://archive.ph/xyz'), null, 'a snapshot of a snapshot is not unwrapped');

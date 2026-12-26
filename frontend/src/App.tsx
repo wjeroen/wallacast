@@ -11,7 +11,7 @@ import { useContentStore } from './store/contentStore';
 import { useAuthStore } from './store/authStore';
 import { useQueueStore } from './store/queueStore';
 import { wallabagAPI, contentAPI, podcastAPI, userSettingsAPI, authAPI, serverError, type TokenAlert, type ContentUpdate } from './api';
-import { isVeryLongArticle, textLength, hasPlayableMedia, videoPlaysHere, getEffectiveAudio, hasWordTimings, transcriptItemsLabel } from './format';
+import { isVeryLongArticle, textLength, hasPlayableMedia, videoPlaysHere, getEffectiveAudio, hasWordTimings, siteWithoutAuthor, transcriptItemsLabel } from './format';
 import { logPageStart, logPlayback, playbackChainOpen } from './playback-log';
 import { setRemoteIdle, startRemote } from './remote';
 import { withSessionPosition } from './session-positions';
@@ -101,7 +101,7 @@ function App() {
       localStorage.setItem(LAST_ITEM_KEY, JSON.stringify({
         id: currentContent.id,
         title: currentContent.title,
-        subtitle: currentContent.podcast_show_name || currentContent.author || null,
+        subtitle: currentContent.podcast_show_name || currentContent.author || siteWithoutAuthor(currentContent),
         type: currentContent.type,
         duration: currentContent.duration || 0,
       }));

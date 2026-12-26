@@ -4,7 +4,7 @@ import { contentAPI, userSettingsAPI, type RemoteCommand } from '../api';
 import { MiniPlayer } from './MiniPlayer';
 import { FullscreenPlayer } from './FullscreenPlayer';
 import { YouTubeVideo, VIDEO_STATE, type YouTubePlayer } from './YouTubeVideo';
-import { SPEED_CATALOG, DEFAULT_SPEEDS, parseSpeedOptions, getEffectiveAudio, hasPlayableMedia, videoPlaysHere, youtubeVideoId, type AudioVariant } from '../format';
+import { SPEED_CATALOG, DEFAULT_SPEEDS, parseSpeedOptions, getEffectiveAudio, hasPlayableMedia, siteWithoutAuthor, videoPlaysHere, youtubeVideoId, type AudioVariant } from '../format';
 import { logPlayback, playbackChainOpen, screenRecentlyOff, setPlayerProbe } from '../playback-log';
 import { useAuthStore } from '../store/authStore';
 import { useQueueStore } from '../store/queueStore';
@@ -1862,11 +1862,11 @@ export function AudioPlayer({
     state: () => content ? {
       item_id: content.id,
       title: content.title,
-      // The watch's author line: the author first, then the show or feed. subtitle joins them
-      // for watch versions from before 2026-11-22
-      subtitle: [content.author, content.podcast_show_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || null,
+      // The watch's author line: the author first, then the show or feed, or the website when
+      // the item has neither. subtitle joins them for watch versions from before 2026-11-22
+      subtitle: [content.author, content.podcast_show_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || siteWithoutAuthor(content),
       author: content.author || null,
-      source: content.podcast_show_name || null,
+      source: content.podcast_show_name || siteWithoutAuthor(content),
       type: content.type,
       playing: isPlaying,
       position: Math.floor(currentTime),
