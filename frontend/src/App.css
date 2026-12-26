@@ -781,6 +781,38 @@ button {
   margin-bottom: 1rem;
 }
 
+/* The browser button (BrowserButton.tsx): in Settings, and in a failed save's message */
+.browser-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.browser-button-row > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.75rem;
+  border: none;
+  border-radius: 0.375rem;
+  background: var(--bg-raised);
+  color: var(--t1);
+  font: inherit;
+  font-size: 0.875rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+.message .browser-button-row {
+  margin-top: 0.6rem;
+}
+.message .browser-button-row > * {
+  background: var(--on-status-tint);
+  color: inherit;
+}
+.browser-button p {
+  margin: 0.6rem 0 0;
+  font-size: 0.875rem;
+}
+
 /* What a slow article save is doing, under the Add tab's Save button */
 .save-progress {
   margin-top: 0.5rem;

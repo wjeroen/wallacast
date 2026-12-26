@@ -43,7 +43,7 @@ import {
   isLoginWall,
   hasNoText,
   dpgPrivacyGateCallback,
-  archiveSubmitUrl,
+  archivedCopyUrl,
   isPaidPreview,
   storyTextChars,
   copyProblem,
@@ -440,13 +440,11 @@ const dir = process.argv[2];
     + '<h2>What can I do to prevent this in the future?</h2><p>If you are on a personal connection, like at home, you can run an anti-virus scan on your device to make sure it is not infected with malware.</p></body></html>';
   assert.equal(isBotCheckPage(archiveCaptcha), true, "archive.ph's \"One more step\" captcha is a bot check");
   const archiveError = noCopyError('https://archive.ph/eU1Yy', 'bot check', false);
-  assert.match(archiveError.message, /^The archive asks Wallacast's server to solve a CAPTCHA/, 'an archive link names the archive');
-  assert.equal(archiveError.archiveSubmitUrl, null, 'and offers no archive copy of an archive copy');
+  assert.equal(archiveError.message, 'archive.ph blocks Wallacast.', 'an archive link names the archive');
+  assert.equal(archiveError.archiveUrl, 'https://archive.ph/eU1Yy', 'and offers that same copy, to save with the browser button');
   // From a home connection archive.ph answered "Too Many Requests" with HTTP 200 (2026-12-21)
   assert.equal(hasNoText('<html><body>Too Many Requests</body></html>'), true, 'a "Too Many Requests" answer has no text');
-  assert.equal(noCopyError('https://archive.is/eU1Yy', 'no text', false).message, "The archive did not show this copy to Wallacast's server, and no other copy of it could be found.");
-
-  assert.equal(archiveSubmitUrl(article), 'https://archive.ph/?run=1&url=' + encodeURIComponent(article), 'the archive.ph link carries the address');
+  assert.equal(archivedCopyUrl('https://www.wsj.com/a?mod=x&utm_source=y&fbclid=z#part'), 'https://archive.ph/newest/https://www.wsj.com/a?mod=x', 'the archived copy, without the tracking parts');
   console.log('✅ Consent gates, login forms, captchas and empty pages');
 }
 
@@ -523,23 +521,13 @@ const dir = process.argv[2];
   assert.match(copyProblem(longer, 'paywall', 850)?.reason || '', /^the same preview/, 'but not 1,000 characters past an 850-character preview');
 
   const knack = 'https://www.knack.be/nieuws/wereld/europa/frankrijk-is-de-nieuwe-zieke-man-van-europa-kan-belgie-besmet-raken/';
-  const onlyPreview = noCopyError(knack, 'bot check', true);
-  assert.equal(
-    onlyPreview.message,
-    "This site blocks automated reading with a bot check, and archive.ph's copy holds only a preview of the article. Knack sends paid articles only to subscribers.",
-    'a preview on archive.ph says so, and names Knack'
-  );
-  assert.equal(onlyPreview.archiveSubmitUrl, null, 'and offers no archive link');
-  const hln = noCopyError('https://www.hln.be/binnenland/x~adfc0aaa/', 'paywall', true);
-  assert.equal(hln.message, "This article is behind a paywall, and archive.ph's copy holds only a preview of the article.", 'other sites get no Knack note');
+  const onlyPreview = noCopyError(knack, 'paywall', true);
+  assert.equal(onlyPreview.message, 'This article is behind a paywall. The archived copy is only a preview.', 'a preview on archive.ph says so');
+  assert.equal(onlyPreview.archiveUrl, null, 'and offers no archived copy');
   const noCopy = noCopyError(knack, 'login', false);
-  assert.equal(noCopy.message, 'This article is behind a login, and no other copy of the article could be found.', 'without a copy the message stays');
-  assert.equal(noCopy.archiveSubmitUrl, archiveSubmitUrl(knack), 'and offers the archive link');
-  const wsj = 'https://www.wsj.com/tech/ai/openai-reverses-summer-safety-shake-up-after-researcher-clashes-0773f45a';
-  const blocked = noCopyError(wsj, 'bot check', false, true);
-  assert.equal(blocked.message, "This site blocks automated reading with a bot check, and no other copy of the article could be found. archive.ph blocks Wallacast's server with a CAPTCHA.", "archive.ph's CAPTCHA is named");
-  assert.equal(blocked.archiveSubmitUrl, null, 'and no archive link is offered, since a new copy could not be read either');
-  assert.equal(noCopyError(wsj, 'paywall', false, true).message, "This article is behind a paywall, and no copy with the full text could be found. archive.ph blocks Wallacast's server with a CAPTCHA.", 'also for a paywall');
+  assert.equal(noCopy.message, 'This article is behind a login.', 'else the reason alone');
+  assert.equal(noCopy.archiveUrl, archivedCopyUrl(knack), 'with the archived copy');
+  assert.equal(noCopyError(knack, 'bot check', false).message, 'This site blocks Wallacast.');
   console.log('✅ Teaser copies, and the error without an archive link');
 }
 

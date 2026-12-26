@@ -95,7 +95,7 @@ export type ContentUpdate = Omit<Partial<ContentItem>, 'audio_url' | 'summary'> 
   regenerate_transcript?: boolean;
 };
 
-type ErrorAnswer = { status?: number; data?: { error?: string; archive_submit_url?: string } };
+type ErrorAnswer = { status?: number; data?: { error?: string; archive_url?: string } };
 
 /** The server's answer to a failed request: its status and JSON body, when it sent one */
 export function errorAnswer(err: unknown): ErrorAnswer | undefined {

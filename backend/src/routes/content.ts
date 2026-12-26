@@ -3,7 +3,7 @@ import path from 'path';
 import { JSDOM } from 'jsdom';
 import archiver from 'archiver';
 import { query } from '../database/db.js';
-import { fetchArticleContent, normalizeEAForumUrl, flattenEmailTables, normalizeTweetEmbeds, normalizeSidenotes, ArticleUnavailableError } from '../services/article-fetcher.js';
+import { fetchArticleContent, browserPageAddress, type ArticleContent, type BrowserPage, normalizeEAForumUrl, flattenEmailTables, normalizeTweetEmbeds, normalizeSidenotes, ArticleUnavailableError } from '../services/article-fetcher.js';
 import { isXPostUrl } from '../services/x-post.js';
 import { isProgressId, setFetchProgress, getFetchProgress, clearFetchProgress } from '../services/fetch-progress.js';
 // CHANGED: Removed unused 'extractArticleContent' from import
@@ -35,6 +35,13 @@ import { cleanRefs, cleanRanges, withRange, withoutRangeAt } from '../shared/hig
 import { MARKDOWN_ITEM_COLUMNS, loadCopyContentOptions, renderItemMarkdown, shortDescription, markdownFileName, uniqueFileName } from '../services/markdown-export.js';
 
 const router = express.Router();
+
+/** What a failed article fetch answers: the fetcher's own reason, and for a page that the server
+ *  cannot read (ArticleUnavailableError) the address of its archived copy. */
+function fetchFailure(error: Error): { error: string; archive_url?: string } {
+  if (!(error instanceof ArticleUnavailableError)) return { error: `Could not fetch this article. ${error.message}` };
+  return { error: error.message, ...(error.archiveUrl ? { archive_url: error.archiveUrl } : {}) };
+}
 
 // Strip <script>/<style> (and javascript: URLs) from edited HTML before storing it.
 // The frontend's markdownToHtml already strips these; this is defense-in-depth because
@@ -758,10 +765,7 @@ router.get('/preview', async (req, res) => {
     } catch (fetchError) {
       console.error('Preview fetch failed:', fetchError);
       return res.status(502).json({
-        error: `Could not fetch this article. ${(fetchError as Error).message}`,
-        ...(fetchError instanceof ArticleUnavailableError && fetchError.archiveSubmitUrl
-          ? { archive_submit_url: fetchError.archiveSubmitUrl }
-          : {}),
+        ...fetchFailure(fetchError as Error),
       });
     }
     // The row an add would have stored, shaped like MARKDOWN_ITEM_COLUMNS, never saved.
@@ -898,6 +902,13 @@ router.post('/', async (req, res) => {
       tokenTags = shaped.tags;
       tokenWarnings = shaped.warnings;
     }
+    // A page the browser button (frontend/src/page-saver.ts) sent: read as it is instead of
+    // fetched, and stored under the article's own address when it is an archive.ph copy
+    let browserPage: BrowserPage | undefined;
+    if (!token && req.body?.type === 'article' && typeof req.body.page_html === 'string' && parseHttpUrl(req.body.url)) {
+      browserPage = { url: req.body.url, html: req.body.page_html };
+      req.body.url = browserPageAddress(browserPage);
+    }
     const {
       type: requestedType,
       title,
@@ -944,6 +955,8 @@ router.post('/', async (req, res) => {
     if (!token && req.body?.unless_in_library === true && typeof rawUrl === 'string' && rawUrl) {
       const existing = await existingItemIdForUrl(req.user!.userId, rawUrl);
       if (existing) {
+        const replaced = browserPage ? await replaceCutOffText(existing, req.user!.userId, browserPage) : null;
+        if (replaced) return res.json({ ...replaced, text_replaced: true });
         return res.status(409).json({ error: 'This is already in your library', id: existing });
       }
     }
@@ -1097,19 +1110,14 @@ router.post('/', async (req, res) => {
       try {
         articleData = await fetchArticleContent(
           url,
-          progressId ? text => setFetchProgress(progressId, req.user!.userId, text) : undefined
+          progressId ? text => setFetchProgress(progressId, req.user!.userId, text) : undefined,
+          browserPage
         );
       } catch (fetchError) {
-        // The fetcher's own message says why (a bot check, an HTTP error), so the Add tab can
-        // show it instead of a generic failure. Nothing is stored. When no copy of the article
-        // was found, archive_submit_url lets the user make one on archive.ph and add it again
-        // (left out when archive.ph's copy is only a preview).
+        // Nothing is stored. The Add tab shows the reason, and the archived copy to open.
         console.error('Article fetch failed:', fetchError);
         return res.status(502).json({
-          error: `Could not fetch this article. ${(fetchError as Error).message}`,
-          ...(fetchError instanceof ArticleUnavailableError && fetchError.archiveSubmitUrl
-            ? { archive_submit_url: fetchError.archiveSubmitUrl }
-            : {}),
+          ...fetchFailure(fetchError as Error),
         });
       } finally {
         if (progressId) clearFetchProgress(progressId);
@@ -2093,6 +2101,107 @@ router.get('/:id/export', async (req, res) => {
   }
 });
 
+/** A job is working on the item, so its text must not change now. */
+function isJobRunning(status: string | null, operation: string | null): boolean {
+  return ['starting', 'fetching', 'extracting_content', 'generating_audio', 'generating_transcript'].includes(status || '')
+    || (status === 'ready' && !!operation);
+}
+
+/** Puts a newly read text into an existing article, with the old one kept in its version
+ *  history. Used by a refetch, and by the browser button for an article whose text was cut off. */
+async function storeRefetchedArticle(id: string | number, userId: number, url: string, articleData: ArticleContent): Promise<void> {
+  // Snapshot the current body before the refetch overwrites it (undoable via version history)
+  const before = await query(
+    'SELECT title, author, published_at, html_content, content, comments FROM content_items WHERE id = $1 AND user_id = $2',
+    [id, userId]
+  );
+  if (before.rows.length > 0) {
+    await snapshotContentVersion(id, userId, before.rows[0], 'refetch').catch((err) =>
+      console.error('Failed to snapshot version before refetch:', err)
+    );
+  }
+
+  const commentsJson = articleData.comments && articleData.comments.length > 0
+    ? JSON.stringify(articleData.comments)
+    : null;
+
+  // Marked paragraphs whose text did not change stay marked (services/highlights.ts)
+  const { html: newHtml, carried } = carryMarks(before.rows[0]?.html_content, articleData.cleaned_html);
+  if (carried > 0) console.log(`Refetch: ${carried} marked paragraph(s) of article ${id} kept their mark`);
+
+  // A refetch keeps the title, which the user may have changed. Only an X post still under
+  // a title from X's own page takes the title the fetch gives now (its first words, or an X
+  // Article's title): "Name (@handle) on X", or "X" from the page x.com answered with when
+  // the post itself was not read (December 2026).
+  const oldTitle = String(before.rows[0]?.title || '');
+  const newTitle = isXPostUrl(url) && (/\(@[A-Za-z0-9_]+\) on X$/.test(oldTitle) || oldTitle === 'X') && articleData.title && articleData.title !== oldTitle
+    ? articleData.title
+    : null;
+
+  // FIX 5: Update preview_picture during manual refetch
+  await query(
+    `UPDATE content_items SET
+      title = COALESCE($13, title),
+      html_content = $1,
+      content = $2,
+      author = COALESCE($3, author),
+      published_at = COALESCE($4, published_at),
+      karma = $5,
+      agree_votes = $6,
+      disagree_votes = $7,
+      comments = $8,
+      preview_picture = COALESCE($9, preview_picture),
+      comment_source = $10,
+      comment_count_total = $11,
+      content_source = 'wallacast',
+      wallabag_needs_push = TRUE,
+      generation_status = 'completed',
+      generation_progress = 100,
+      current_operation = NULL,
+      updated_at = NOW(),
+      content_fetched_at = NOW()
+    WHERE id = $12`,
+    [
+      newHtml,
+      articleData.content,
+      articleData.author || articleData.byline,
+      articleData.published_date,
+      articleData.karma,
+      articleData.agree_votes,
+      articleData.disagree_votes,
+      commentsJson,
+      articleData.lead_image_url || null,
+      articleData.comment_source || null,
+      articleData.comment_count_total || 0,
+      id,
+      newTitle,
+    ]
+  );
+
+  if (newTitle) console.log(`Refetch: X post ${id} is now titled "${newTitle}"`);
+}
+
+/** How much longer a page from the browser button must be to replace the text of an article */
+const MIN_LONGER_CHARS = 1000;
+
+/**
+ * An article the browser button sent that is already in the library: when the page holds clearly more
+ * text than the item, the item was only the preview of a paid article, and it gets the full text.
+ * Null when the item stays as it is.
+ */
+async function replaceCutOffText(id: number, userId: number, page: BrowserPage): Promise<Record<string, unknown> | null> {
+  const load = () => query('SELECT * FROM content_items WHERE id = $1 AND user_id = $2', [id, userId]);
+  const item = (await load()).rows[0];
+  if (!item || item.type !== 'article' || !item.url || isJobRunning(item.generation_status, item.current_operation)) return null;
+  const articleData = await fetchArticleContent(item.url, () => {}, page).catch(() => null);
+  if (!articleData) return null;
+  const chars = (text: string | null) => (text || '').replace(/\s+/g, '').length;
+  if (chars(articleData.content) < chars(item.content) + MIN_LONGER_CHARS) return null;
+  await storeRefetchedArticle(id, userId, item.url, articleData);
+  console.log(`Article ${id}: the text from the browser button replaced a shorter one (${chars(item.content)} to ${chars(articleData.content)} characters)`);
+  return (await load()).rows[0];
+}
+
 // Refetch content metadata and comments
 router.post('/:id/refetch', async (req, res) => {
   try {
@@ -2111,9 +2220,7 @@ router.post('/:id/refetch', async (req, res) => {
 
     // A refetch writes its own status over a running job's, so the job looked finished and
     // could be started a second time (a second paid video transcript). It waits instead.
-    const jobRunning = ['starting', 'fetching', 'extracting_content', 'generating_audio', 'generating_transcript'].includes(status)
-      || (status === 'ready' && !!operation);
-    if (jobRunning) {
+    if (isJobRunning(status, operation)) {
       return res.status(409).json({ error: 'This item is still being processed. Refetch it once that is done.' });
     }
 
@@ -2166,77 +2273,7 @@ router.post('/:id/refetch', async (req, res) => {
           ['fetching', 10, 'fetching_article', id]
         );
 
-        // Snapshot the current body before the refetch overwrites it (undoable via version history)
-        const before = await query(
-          'SELECT title, author, published_at, html_content, content, comments FROM content_items WHERE id = $1 AND user_id = $2',
-          [id, req.user!.userId]
-        );
-        if (before.rows.length > 0) {
-          await snapshotContentVersion(id, req.user!.userId, before.rows[0], 'refetch').catch((err) =>
-            console.error('Failed to snapshot version before refetch:', err)
-          );
-        }
-
-        const articleData = await fetchArticleContent(url);
-
-        const commentsJson = articleData.comments && articleData.comments.length > 0
-          ? JSON.stringify(articleData.comments)
-          : null;
-
-        // Marked paragraphs whose text did not change stay marked (services/highlights.ts)
-        const { html: newHtml, carried } = carryMarks(before.rows[0]?.html_content, articleData.cleaned_html);
-        if (carried > 0) console.log(`Refetch: ${carried} marked paragraph(s) of article ${id} kept their mark`);
-
-        // A refetch keeps the title, which the user may have changed. Only an X post still under
-        // a title from X's own page takes the title the fetch gives now (its first words, or an X
-        // Article's title): "Name (@handle) on X", or "X" from the page x.com answered with when
-        // the post itself was not read (December 2026).
-        const oldTitle = String(before.rows[0]?.title || '');
-        const newTitle = isXPostUrl(url) && (/\(@[A-Za-z0-9_]+\) on X$/.test(oldTitle) || oldTitle === 'X') && articleData.title && articleData.title !== oldTitle
-          ? articleData.title
-          : null;
-
-        // FIX 5: Update preview_picture during manual refetch
-        await query(
-          `UPDATE content_items SET
-            title = COALESCE($13, title),
-            html_content = $1,
-            content = $2,
-            author = COALESCE($3, author),
-            published_at = COALESCE($4, published_at),
-            karma = $5,
-            agree_votes = $6,
-            disagree_votes = $7,
-            comments = $8,
-            preview_picture = COALESCE($9, preview_picture),
-            comment_source = $10,
-            comment_count_total = $11,
-            content_source = 'wallacast',
-            wallabag_needs_push = TRUE,
-            generation_status = 'completed',
-            generation_progress = 100,
-            current_operation = NULL,
-            updated_at = NOW(),
-            content_fetched_at = NOW()
-          WHERE id = $12`,
-          [
-            newHtml,
-            articleData.content,
-            articleData.author || articleData.byline,
-            articleData.published_date,
-            articleData.karma,
-            articleData.agree_votes,
-            articleData.disagree_votes,
-            commentsJson,
-            articleData.lead_image_url || null,
-            articleData.comment_source || null,
-            articleData.comment_count_total || 0,
-            id,
-            newTitle,
-          ]
-        );
-
-        if (newTitle) console.log(`Refetch: X post ${id} is now titled "${newTitle}"`);
+        await storeRefetchedArticle(id, req.user!.userId, url, await fetchArticleContent(url));
         console.log(`Refetch completed for article ${id}`);
       } catch (error) {
         console.error(`Refetch error for article ${id}:`, error);

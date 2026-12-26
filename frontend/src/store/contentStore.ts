@@ -465,7 +465,8 @@ export const useContentStore = create<ContentStore>((set, get) => {
     },
 
     addItem: (item) => {
-      commit([item, ...get().allItems]);
+      // Never twice: a page from the browser button can come back as an item with a new text
+      commit([item, ...get().allItems.filter(i => i.id !== item.id)]);
     },
 
     refreshItem: async (id) => {

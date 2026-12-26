@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { Rss, Plus, Library, Settings, LogOut, ChevronDown, RefreshCw, Volume2, MessageSquareText, Sun, Moon, SunMoon } from 'lucide-react';
 import { FeedTab } from './components/FeedTab';
 import { AddTab, type SharedContent } from './components/AddTab';
-import { isRepeatedShare, rememberShare } from './share';
+import { isRepeatedShare, rememberShare, shareKey } from './share';
+import { PAGE_HASH, unpackPage } from './page-saver';
 import { LibraryTab } from './components/LibraryTab';
 import { AudioPlayer } from './components/AudioPlayer';
 import { HomePage } from './components/HomePage';
@@ -25,11 +26,16 @@ type Page = 'main' | 'settings';
 
 // A link or text shared to Wallacast from another app through the Android share menu. The
 // share_target in public/manifest.json opens /share?title=&text=&url=, and apps put the link
-// in any of the three (YouTube in text). Null for any other address.
+// in any of the three (YouTube in text). The browser button (page-saver.ts) opens /share#page= with
+// a whole page. Null for any other address.
 function readShare(address: string): SharedContent | null {
   let parsed: URL;
   try { parsed = new URL(address, window.location.origin); } catch { return null; }
   if (parsed.pathname !== '/share') return null;
+  if (parsed.hash.startsWith(PAGE_HASH)) {
+    const share = { key: Date.now(), page: parsed.hash.slice(PAGE_HASH.length) };
+    return isRepeatedShare(shareKey(share)) ? null : share;
+  }
   const params = parsed.searchParams;
   const title = (params.get('title') || '').trim();
   const text = (params.get('text') || '').trim();
@@ -48,7 +54,7 @@ function readShare(address: string): SharedContent | null {
 }
 
 // What a share holds, without its key: the same share handed over twice compares equal
-const shareSignature = (share: SharedContent) => JSON.stringify([share.url, share.text, share.title]);
+const shareSignature = (share: SharedContent) => JSON.stringify([share.url, share.text, share.title, share.page]);
 const handledShares = new Set<string>();
 
 // A share that opened the app (or, without launch_handler support, reloaded it) is read once
@@ -313,6 +319,17 @@ function App() {
     const share = shared;
     setShared(null);
     setCurrentPage('main');
+    if (share.page && !share.pageHtml) {
+      // Unpacked, it comes back here with its address and its text
+      setShareNotice('Adding…');
+      unpackPage(share.page)
+        .then((page) => setShared({ ...share, url: page.url, pageHtml: page.html }))
+        .catch((err: Error) => {
+          console.error('[Share] The page could not be unpacked:', err);
+          setShareNotice('This page could not be read');
+        });
+      return;
+    }
     if (!share.url) {
       setShareForAddTab(share);
       setActiveTab('add');
@@ -320,15 +337,15 @@ function App() {
     }
     const link = share.url;
     setShareNotice('Adding…');
-    contentAPI.create({ type: 'article', url: link, unless_in_library: true } as Partial<ContentItem>)
+    contentAPI.create({ type: 'article', url: link, unless_in_library: true, page_html: share.pageHtml } as Partial<ContentItem>)
       .then((res) => {
         addItem(res.data);
-        rememberShare(link);
-        setShareNotice('Added');
+        rememberShare(shareKey(share));
+        setShareNotice((res.data as { text_replaced?: boolean }).text_replaced ? 'Full text added' : 'Added');
       })
       .catch((err) => {
         if (err?.response?.status === 409) {
-          rememberShare(link);
+          rememberShare(shareKey(share));
           setShareNotice('Already in your library');
           return;
         }

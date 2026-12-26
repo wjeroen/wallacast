@@ -1,6 +1,7 @@
 import { gotScraping } from 'got-scraping';
 import { JSDOM } from 'jsdom';
-import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch, ArchivePhBlockedError, ARCHIVE_PH_CAPTCHA } from './url-guard.js';
+import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch } from './url-guard.js';
+import { archivedOriginalUrl } from '../shared/format.js';
 import { markdownToHtml, setHtmlParser } from '../shared/markdown.js';
 import { renewingHtmlParser } from './html-parser.js';
 import { isXPostUrl, xPostContent, xArticleTitle, xStatusApis, xStatusFromAnswer, xStatusFromApi, type FxStatus } from './x-post.js';
@@ -1418,7 +1419,8 @@ function singleMarkedBox(doc: Document, markers: string): Element | null {
 
 // The box that blog templates put one post in: Blogger's `.post` (with `.post-body` inside),
 // WordPress's `.entry-content`, and the `.post` and `.post-content` of Jekyll and Ghost themes.
-const BLOG_POST_MARKERS = '.post, .post-body, .post-content, .entry-content';
+// CNBC puts its story in `.ArticleBody-articleBody`, also without an <article> or a <main>.
+const BLOG_POST_MARKERS = '.post, .post-body, .post-content, .entry-content, .ArticleBody-articleBody';
 
 /**
  * The one blog post on a page that has neither an `<article>` nor a `<main>`, or null. Such a
@@ -1816,24 +1818,32 @@ export function dpgPrivacyGateCallback(pageUrl: string, html: string): string | 
   }
 }
 
-/** An archive.ph address that opens its "archive this page" form with url filled in and starts it. */
-export function archiveSubmitUrl(url: string): string {
-  return `https://archive.ph/?run=1&url=${encodeURIComponent(url)}`;
+/** archive.ph's newest copy of a page, which it offers to make when there is none. Tracking
+ *  parts leave the address, since archive.ph files a copy under the exact address. An address on
+ *  archive.ph itself stays as it is. */
+export function archivedCopyUrl(url: string): string {
+  if (isArchiveMirrorUrl(url)) return url;
+  const page = new URL(url);
+  page.hash = '';
+  for (const name of [...page.searchParams.keys()]) {
+    if (/^(utm_.*|fbclid|gclid)$/i.test(name)) page.searchParams.delete(name);
+  }
+  return `https://archive.ph/newest/${page}`;
 }
 
 /**
- * A fetch that found no usable copy of the article (a bot check, a login form, or a page
- * without text, with no other copy anywhere). Carries the archive.ph address that makes a copy,
- * so the Add tab can offer it: once archive.ph holds a copy, adding the article again finds it.
- * Without `offerArchive` it carries none, for when archive.ph's own copy is only a preview and
- * a new copy would very likely be the same.
+ * A fetch that found no usable copy of the article (a bot check, a login form, a paywall, or a
+ * page without text). Carries the address of the archived copy, which the user can open in their
+ * own browser and save with the browser button (frontend/src/page-saver.ts), also when archive.ph
+ * asks for a CAPTCHA. Without `offerArchive` it carries none, for when that copy is only a
+ * preview too.
  */
 export class ArticleUnavailableError extends Error {
-  readonly archiveSubmitUrl: string | null;
+  readonly archiveUrl: string | null;
   constructor(message: string, url: string, offerArchive = true) {
     super(message);
     this.name = 'ArticleUnavailableError';
-    this.archiveSubmitUrl = offerArchive ? archiveSubmitUrl(url) : null;
+    this.archiveUrl = offerArchive ? archivedCopyUrl(url) : null;
   }
 }
 
@@ -2043,37 +2053,19 @@ export function copyProblem(html: string, wall: Wall, previewChars = 0): { reaso
 }
 
 /**
- * The error when no source has the article. When archive.ph's copy was only a preview, a new
- * copy would very likely be the same, so the error says that instead of offering the archive
- * link. Knack sends the text of a paid article only to subscribers: in a real browser without a
- * subscription its paid part is empty (2026-10-07), so no archive gets it either. When archive.ph
- * showed its CAPTCHA (`archivePhBlocked`), the error says so and offers no archive link, because
- * Wallacast could not read a copy made now either. The link comes back by itself when archive.ph
- * answers again.
+ * The error when no source has the article, short, because the Add tab shows it above the two
+ * ways to go on: the archived copy, and the browser button that saves it. No archived copy is
+ * offered when archive.ph's copy was only a preview.
  */
-export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean, archivePhBlocked = false): ArticleUnavailableError {
-  // An archive link itself: archive.ph and archive.is answer a server with a captcha (Railway,
-  // 2026-12-19 and 21) or "Too Many Requests" (a home connection, 2026-12-21), and an archive
-  // copy of an archive copy would not help, so no archive link is offered
-  if (isArchiveMirrorUrl(url)) {
-    const why = wall === 'bot check' ? "asks Wallacast's server to solve a CAPTCHA" : "did not show this copy to Wallacast's server";
-    return new ArticleUnavailableError(`The archive ${why}, and no other copy of it could be found.`, url, false);
-  }
-  const reason = wall === 'login' ? 'This article is behind a login'
-    : wall === 'no text' ? 'This page has no article text'
-      : wall === 'paywall' ? 'This article is behind a paywall'
-        : 'This site blocks automated reading with a bot check';
-  if (archivePhPreview) {
-    let host = '';
-    try { host = new URL(url).hostname; } catch { /* the note below is left out */ }
-    const knack = host === 'knack.be' || host.endsWith('.knack.be') ? ' Knack sends paid articles only to subscribers.' : '';
-    return new ArticleUnavailableError(`${reason}, and archive.ph's copy holds only a preview of the article.${knack}`, url, false);
-  }
-  const copy = wall === 'paywall' ? 'no copy with the full text could be found' : 'no other copy of the article could be found';
-  if (archivePhBlocked) {
-    return new ArticleUnavailableError(`${reason}, and ${copy}. archive.ph blocks Wallacast's server with a CAPTCHA.`, url, false);
-  }
-  return new ArticleUnavailableError(`${reason}, and ${copy}.`, url);
+export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean): ArticleUnavailableError {
+  if (isArchiveMirrorUrl(url)) return new ArticleUnavailableError('archive.ph blocks Wallacast.', url);
+  const reason = wall === 'login' ? 'This article is behind a login.'
+    : wall === 'no text' ? 'This page has no article text.'
+      : wall === 'paywall' ? 'This article is behind a paywall.'
+        : 'This site blocks Wallacast.';
+  return archivePhPreview
+    ? new ArticleUnavailableError(`${reason} The archived copy is only a preview.`, url, false)
+    : new ArticleUnavailableError(reason, url);
 }
 
 /**
@@ -2112,10 +2104,8 @@ async function fetchPastBotWall(
   deadline = Infinity
 ): Promise<{ html: string; pageUrl: string }> {
   const tried: string[] = [];
-  // Set when archive.ph's copy is only a preview, or archive.ph shows its CAPTCHA, so the
-  // error offers no archive link
+  // Set when archive.ph's copy is only a preview, so the error does not offer that copy
   let archivePhPreview = false;
-  let archivePhBlocked = false;
   onProgress(WALL_PROGRESS[wall]);
   // Why a copy is no good, or null when it is
   const unusable = (html: string): string | null => copyProblem(html, wall, previewChars)?.reason ?? null;
@@ -2189,7 +2179,6 @@ async function fetchPastBotWall(
     console.log('[Fetcher] Trying the newest archive.ph copy');
     const search = await archiveSearches().archivePh;
     if (!search.ok) {
-      if (search.error instanceof ArchivePhBlockedError) archivePhBlocked = true;
       console.log(`[Fetcher] archive.ph failed: ${search.error.message}`);
       tried.push(`archive.ph: ${search.error.message}`);
       return null;
@@ -2205,7 +2194,6 @@ async function fetchPastBotWall(
       const copy = await archiveTodayCopyFetch(copyUrl);
       if (!/id="CONTENT"/.test(copy.html)) {
         // The snapshot box isArchiveSnapshot() looks for, checked here without a second parse
-        if (ARCHIVE_PH_CAPTCHA.test(copy.html)) archivePhBlocked = true;
         const pageTitle = (copy.html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim().slice(0, 80);
         console.log(`[Fetcher] archive.ph answered "${pageTitle}" instead of a snapshot`);
         tried.push(`archive.ph: "${pageTitle}" instead of a snapshot`);
@@ -2266,7 +2254,7 @@ async function fetchPastBotWall(
   }
 
   console.log(`[Fetcher] No way past the ${wall}: ${tried.join(' | ')}`);
-  throw noCopyError(url, wall, archivePhPreview, archivePhBlocked);
+  throw noCopyError(url, wall, archivePhPreview);
 }
 
 /**
@@ -2316,8 +2304,41 @@ export function bylineAuthor(box: Element, schemaNames: string[]): string {
   return schemaNames.length > 0 && schemaNames.every(name => line.includes(name)) ? schemaNames.join(', ') : line;
 }
 
-export async function fetchArticleContent(url: string, onProgress: FetchProgress = () => {}): Promise<ArticleContent> {
-  console.log(`[Fetcher] Fetching article from: ${url}`);
+/** A page as the user's own browser shows it, sent by the browser button of
+ *  frontend/src/page-saver.ts. `url` is the address of that page. */
+export interface BrowserPage {
+  url: string;
+  html: string;
+}
+
+/**
+ * The address to store for a page the browser button sent: its own, or for an archive.ph copy the
+ * article's own address. A short link (archive.ph/aBc12) does not hold that address, so it is
+ * read from the page around the copy: the canonical link, or a field of archive.ph's own bar.
+ * Without one, the archive's address is stored.
+ */
+export function browserPageAddress(page: BrowserPage): string {
+  if (!isArchiveMirrorUrl(page.url)) return page.url;
+  const inAddress = archivedOriginalUrl(page.url);
+  if (inAddress) return inAddress;
+  const doc = parsePage(page.html, page.url).window.document;
+  const outside = Array.from(doc.querySelectorAll('link[rel="canonical"], input[value^="http"]'))
+    .filter(el => !el.closest('#CONTENT'))
+    .map(el => el.getAttribute(el.tagName === 'LINK' ? 'href' : 'value') || '');
+  for (const address of outside) {
+    const original = archivedOriginalUrl(address) ?? (isArchiveMirrorUrl(address) ? null : address);
+    if (original) return original;
+  }
+  return page.url;
+}
+
+/** Reads an article from its address, or from `browserPage`, the page the user has open. */
+export async function fetchArticleContent(
+  url: string,
+  onProgress: FetchProgress = () => {},
+  browserPage?: BrowserPage
+): Promise<ArticleContent> {
+  console.log(`[Fetcher] ${browserPage ? `Reading the page the browser sent (${browserPage.html.length} characters)` : 'Fetching article'} from: ${url}`);
   // Other copies of the page are only tried until this moment (see fetchPastBotWall)
   const deadline = Date.now() + FETCH_TIME_LIMIT_MS;
 
@@ -2340,12 +2361,12 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     // An X post or X Article comes from a post service (see readXStatus). Without one, x.com
     // itself is fetched, which now answers with its "JavaScript is not available" page.
     const xStatus = isXPostUrl(url) ? await readXStatus(url) : null;
-    if (!xStatus) console.log('[Fetcher] Using simple fetch for standard scraping');
-    const response = xStatus ? null : await safeFetch(url);
+    if (!xStatus && !browserPage) console.log('[Fetcher] Using simple fetch for standard scraping');
+    const response = xStatus || browserPage ? null : await safeFetch(url);
 
     // The address the page is read as: the article's own, or the archive.ph snapshot's when the
-    // bot-wall routes ended there (see fetchPastBotWall).
-    let pageUrl = url;
+    // bot-wall routes ended there (see fetchPastBotWall) or the browser sent that snapshot.
+    let pageUrl = browserPage?.url ?? url;
     const pastBotWall = async (wall: Wall = 'bot check', previewChars = 0) => {
       const copy = await fetchPastBotWall(url, wall, previewChars, onProgress, deadline);
       pageUrl = copy.pageUrl;
@@ -2384,7 +2405,18 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     };
 
     let html: string;
-    if (!response) {
+    if (browserPage && !xStatus) {
+      // What the user sees is what they get: no other copies are tried. A page without an
+      // article is refused, and so is one that surely holds only the preview of a paid article
+      // (saved, it would stand in the way of the archived copy, which has the same address).
+      html = browserPage.html;
+      if (isBotCheckPage(html) || hasNoText(html)) {
+        throw new Error('This page shows no article.');
+      }
+      if (isPaywallPreview(html)) {
+        throw new ArticleUnavailableError('This page shows only a preview.', url);
+      }
+    } else if (!response) {
       // The X status from the API: an empty page, read by xStatusFromApi below
       html = '<!DOCTYPE html><html><head></head><body></body></html>';
     } else if (response.ok) {

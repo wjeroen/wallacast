@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Save, Eye, EyeOff, Key, KeyRound, Globe, Check, AlertCircle, Mic, FileText, Copy, Plus, Trash2, ChevronDown, ChevronRight, RefreshCw, X, Volume2, Square, Tag } from 'lucide-react';
+import { AppWindow, ArrowLeft, Save, Eye, EyeOff, Key, KeyRound, Globe, Check, AlertCircle, Mic, FileText, Copy, Plus, Trash2, ChevronDown, ChevronRight, RefreshCw, X, Volume2, Square, Tag } from 'lucide-react';
 import { authAPI, contentAPI, userSettingsAPI, wallabagAPI, serverError, type PromptDef, type ApiToken, type ApiTokenPatch, type TokenChange, type TokenLimits, type TokenPermission, type TokenGeneration } from '../api';
 import { useAuthStore } from '../store/authStore';
 import { pokeRemote } from '../remote';
+import { BrowserButton } from './BrowserButton';
 import { SPEED_CATALOG, DEFAULT_SPEEDS, parseSpeedOptions } from '../format';
 
 interface SettingsPageProps {
@@ -1619,6 +1620,12 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               The full comment thread at the end.
             </small>
           </div>
+        </section>
+
+        <section className="settings-section">
+          <h3><AppWindow size={20} /> Browser button</h3>
+          <p className="section-description">Saves the article you have open.</p>
+          <BrowserButton />
         </section>
 
         {/* API tokens: the credential outside tools (the Obsidian import, a Claude routine) use.
