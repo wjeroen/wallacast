@@ -1191,6 +1191,11 @@ export function stripLayoutStyles(root: Element | Document): void {
  * MUST be called BEFORE the fetcher strips <script> elements from the document.
  */
 export function authorFromJsonLd(doc: Document): string | undefined {
+  return authorsFromJsonLd(doc)[0];
+}
+
+/** Every author name of the first schema.org article block that names one. */
+function authorsFromJsonLd(doc: Document): string[] {
   const ARTICLE_TYPES = new Set([
     'article', 'newsarticle', 'blogposting', 'report', 'techarticle', 'socialmediaposting',
   ]);
@@ -1214,17 +1219,14 @@ export function authorFromJsonLd(doc: Document): string | undefined {
       const types = [node?.['@type']].flat().filter(Boolean).map((t: any) => String(t).toLowerCase());
       if (!types.some(t => ARTICLE_TYPES.has(t))) continue;
 
-      for (const candidate of [node?.author].flat().filter(Boolean)) {
-        const name = typeof candidate === 'string'
-          ? candidate
-          : typeof candidate?.name === 'string' ? candidate.name : '';
-        const trimmed = name.trim();
-        if (trimmed && trimmed.length <= 120) return trimmed;
-      }
+      const names = [node?.author].flat().filter(Boolean)
+        .map((candidate: any) => String(typeof candidate === 'string' ? candidate : candidate?.name || '').trim())
+        .filter(name => name && name.length <= 120);
+      if (names.length > 0) return names;
     }
   }
 
-  return undefined;
+  return [];
 }
 
 /** archive.is and its mirror domains, which all serve the same rebuilt-page markup. */
@@ -2301,6 +2303,19 @@ async function readXStatus(url: string): Promise<FxStatus | null> {
   return null;
 }
 
+/**
+ * The author from a page's byline box. A box of one line is taken as it is. One of several lines
+ * holds more than the name: The Register writes "Jessica Lyons", again "Jessica" and "Lyons", and
+ * her job title. Then the names of the schema.org block are used when the box holds them all,
+ * else the box on one line.
+ */
+export function bylineAuthor(box: Element, schemaNames: string[]): string {
+  const text = (box.textContent || '').trim();
+  if (!text.includes('\n')) return text;
+  const line = text.replace(/\s+/g, ' ');
+  return schemaNames.length > 0 && schemaNames.every(name => line.includes(name)) ? schemaNames.join(', ') : line;
+}
+
 export async function fetchArticleContent(url: string, onProgress: FetchProgress = () => {}): Promise<ArticleContent> {
   console.log(`[Fetcher] Fetching article from: ${url}`);
   // Other copies of the page are only tried until this moment (see fetchPastBotWall)
@@ -2443,7 +2458,8 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     // Read the schema.org JSON-LD author BEFORE the scripts are stripped below (it lives
     // in a <script type="application/ld+json">). Only used further down if nothing better
     // is found.
-    const jsonLdAuthor = authorFromJsonLd(doc);
+    const jsonLdAuthors = authorsFromJsonLd(doc);
+    const jsonLdAuthor = jsonLdAuthors[0];
     const jsonLdBody = articleBodyFromJsonLd(doc);
 
     // Remove scripts and styles globally
@@ -2500,7 +2516,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
       for (const selector of authorSelectors) {
         const el = doc.querySelector(selector);
         if (el) {
-          author = el.textContent?.trim();
+          author = bylineAuthor(el, jsonLdAuthors);
           break;
         }
       }

@@ -24,6 +24,7 @@ import {
   normalizeSidenotes,
   isArchiveMirrorUrl,
   authorFromJsonLd,
+  bylineAuthor,
   isArchiveSnapshot,
   isCommentArea,
   removeCommentAreas,
@@ -78,6 +79,12 @@ assert.equal(
 );
 assert.equal(authorFromJsonLd(ld('{ this is not json')), undefined, 'a malformed block is skipped, not thrown');
 assert.equal(authorFromJsonLd(new JSDOM('<p>no script</p>').window.document), undefined, 'no block, no author');
+const byline = (html: string, names: string[] = []) => bylineAuthor(new JSDOM(`<div>${html}</div>`).window.document.querySelector('div')!, names);
+const register = '\n <span>Jessica Lyons</span>\n <a><span>Jessica</span>\n <span>Lyons</span></a>\n <span>Cybersecurity Editor</span>\n';
+assert.equal(byline(register, ['Jessica Lyons']), 'Jessica Lyons', 'The Register: the name once, without the job title');
+assert.equal(byline('By\n Ada Lovelace and\n Alan Turing', ['Ada Lovelace', 'Alan Turing']), 'Ada Lovelace, Alan Turing', 'every name stays');
+assert.equal(byline('Ada Lovelace,\n editor', ['The Site']), 'Ada Lovelace, editor', 'other names in the schema block: the box, on one line');
+assert.equal(byline(' Ada Lovelace and Alan Turing ', ['Ada Lovelace']), 'Ada Lovelace and Alan Turing', 'a box of one line stays as it is');
 
 const dir = process.argv[2];
 
