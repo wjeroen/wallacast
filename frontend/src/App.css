@@ -3898,6 +3898,31 @@ button {
   cursor: pointer;
 }
 
+/* Substack's own footnotes: the number in front of its note, and a small raised number in the
+   text, as other sites have. `div.`, because metr.org gives the number in the text the class
+   "footnote". */
+.article-content div.footnote {
+  position: relative;
+}
+.article-content div.footnote > .footnote-number {
+  position: absolute;
+  left: 0;
+  text-decoration: none;
+}
+.article-content div.footnote > .footnote-content {
+  padding-left: 1.75em;
+}
+.article-content div.footnote > .footnote-content > :first-child {
+  margin-top: 0;
+}
+.article-content a.footnote-anchor {
+  margin-left: 0.1em;
+  font-size: 0.75em;
+  line-height: 0;
+  vertical-align: super;
+  text-decoration: none;
+}
+
 /* Stretch images to the column width by default, but ONLY when no explicit width is set.
    Images with their own width (e.g. ![alt|200] stored as a width attribute, or an inline
    style width) keep their real size instead of ballooning. `max-width: 100% !important`
