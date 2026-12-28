@@ -192,9 +192,13 @@ const TAB_LABELS: Record<TabType, string> = {
   'queue': 'Queue',
 };
 
-// Summary-tab auto-scroll: fraction of the remaining distance covered per frame.
+// Summary-tab auto-scroll: fraction of the remaining distance covered per 1/60 second.
 // See the movement loop for why this value and not a faster one.
 const SUMMARY_SCROLL_EASING = 0.08;
+
+// Summary-tab auto-scroll: how long the page must be still after a scroll by hand before it
+// goes back to the audio.
+const SUMMARY_SCROLL_REST_MS = 200;
 
 const TAB_ICONS: Record<TabType, LucideIcon> = {
   'content': AlignLeft,
@@ -1531,29 +1535,60 @@ export function FullscreenPlayer({
 
   // Movement loop. Each frame closes a fixed fraction of the remaining distance, which
   // turns the target's 4x/s staircase into steady motion without needing to know the
-  // playback rate. At 0.08 the response time is ~200ms, longer than the 250ms between
+  // playback rate. At 0.08 the response time is ~200ms, close to the 250ms between
   // target updates, so consecutive steps blend instead of pulsing; the resulting lag
-  // behind the target is a few pixels. Once converged (audio paused, or parked in an
-  // end dead zone) every frame is a compare and a return. requestAnimationFrame also
-  // stops itself while the app is backgrounded.
+  // behind the target is a few pixels. The fraction follows the time since the last frame,
+  // because a phone that draws 15 frames a second took four times as long. Once converged
+  // (audio paused, or parked in an end dead zone) every frame is a compare and a return.
+  // requestAnimationFrame also stops itself while the app is backgrounded.
+  //
+  // A scroll by hand always wins: the loop does not move the page while a finger is on it
+  // or while it still rolls. When both moved it at the same time, it jumped back and forth
+  // (user's screen recording, 2026-12-28). Once the page is still, it goes back to the audio,
+  // also at the start, where the target stands still at 0. Paused audio sets no new target,
+  // so there the page stays where the user put it, as on the Transcript tab.
   useEffect(() => {
     if (!summaryAutoScrollOn) return;
     const container = tabContentRef.current;
     if (!container) return;
     summaryScrollPosRef.current = container.scrollTop;
+    let finger = false;
+    let restUntil = 0;
+    const byHand = () => {
+      restUntil = performance.now() + SUMMARY_SCROLL_REST_MS;
+      summaryTargetRef.current = null;
+      summaryScrollPosRef.current = null;
+    };
+    const onTouch = (e: TouchEvent) => { finger = e.touches.length > 0; byHand(); };
+    // Wheel, keyboard and scrollbar too: any position this loop did not write itself
+    const onScroll = () => {
+      const own = summaryScrollPosRef.current;
+      if (own === null || Math.abs(container.scrollTop - own) > 2) byHand();
+    };
+    const touchEvents = ['touchstart', 'touchend', 'touchcancel'] as const;
+    touchEvents.forEach(type => container.addEventListener(type, onTouch, { passive: true }));
+    container.addEventListener('scroll', onScroll, { passive: true });
+
+    let last = performance.now();
     let frame = requestAnimationFrame(function step() {
       frame = requestAnimationFrame(step);
+      const now = performance.now();
+      const frames = Math.min(now - last, 100) / (1000 / 60);
+      last = now;
+      if (finger || now < restUntil) return;
       const target = summaryTargetRef.current;
       if (target === null) return;
       const current = summaryScrollPosRef.current ?? container.scrollTop;
       const delta = target - current;
       if (Math.abs(delta) < 0.25) return;
-      const next = current + delta * SUMMARY_SCROLL_EASING;
+      const next = current + delta * (1 - (1 - SUMMARY_SCROLL_EASING) ** frames);
       summaryScrollPosRef.current = next;
       container.scrollTop = next;
     });
     return () => {
       cancelAnimationFrame(frame);
+      touchEvents.forEach(type => container.removeEventListener(type, onTouch));
+      container.removeEventListener('scroll', onScroll);
       summaryScrollPosRef.current = null;
     };
   }, [summaryAutoScrollOn]);
