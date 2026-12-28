@@ -839,19 +839,29 @@ async function requestScript(
   return { reply, scriptBody };
 }
 
+/** The body of an article for the scriptwriter, without what only costs tokens there: scripts,
+ *  styles, SVGs, and the files of pictures stored inside the text (`data:` addresses, often
+ *  50,000 characters each). A picture that has a description is no longer an <img> here, unless
+ *  not one picture of the item has one (injectImageNarrations). The rest of its tag stays. */
+export function scriptInputBody(htmlContent: string): HTMLElement {
+  const doc = new JSDOM(htmlContent).window.document;
+
+  // Also an X post's author row and its time and views line: the intro says who and when
+  const junkSelectors = 'script, style, noscript, iframe, svg, path, input[type="hidden"], meta, link, .x-post-author, .x-post-meta';
+  doc.querySelectorAll(junkSelectors).forEach(el => el.remove());
+
+  doc.body.querySelectorAll('*').forEach(el => {
+    for (const { name, value } of Array.from(el.attributes)) {
+      if (/data:[a-z]+\/[^,]*,/i.test(value)) el.removeAttribute(name);
+    }
+  });
+  return doc.body;
+}
+
 async function scriptArticleForListening(userId: number, htmlContent: string, openai: any, modelId: string, extraParams: Record<string, any> = {}): Promise<string> {
   try {
-    // ADDED: Pre-clean HTML to remove massive technical bloat (scripts, styles, SVGs)
-    // This reduces token count significantly before sending to LLM
-    const dom = new JSDOM(htmlContent);
-    const doc = dom.window.document;
-
-    // Also an X post's author row and its time and views line: the intro says who and when
-    const junkSelectors = 'script, style, noscript, iframe, svg, path, input[type="hidden"], meta, link, .x-post-author, .x-post-meta';
-    doc.querySelectorAll(junkSelectors).forEach(el => el.remove());
-
-    // Use the cleaner HTML which retains structure but drops junk
-    const cleanHtml = doc.body.innerHTML || htmlContent;
+    const body = scriptInputBody(htmlContent);
+    const cleanHtml = body.innerHTML || htmlContent;
 
     console.log('[TTS] ===== IMAGE NARRATION PIPELINE START =====');
     console.log(`[TTS] Scriptwriting with model: ${modelId}`);
@@ -865,7 +875,7 @@ async function scriptArticleForListening(userId: number, htmlContent: string, op
       // (output ceilings are far below input ceilings), so script it in
       // heading-aligned chunks and concatenate. Sequential on purpose: cheaper
       // to reason about, and generation is a background job anyway.
-      const pieces = splitBodyForScripting(doc.body, SCRIPT_CHUNK_TARGET_CHARS);
+      const pieces = splitBodyForScripting(body, SCRIPT_CHUNK_TARGET_CHARS);
       console.log(`[TTS] Article is very long (${cleanHtml.length} chars), scripting in ${pieces.length} chunks`);
       const parts: string[] = [];
       for (let i = 0; i < pieces.length; i++) {

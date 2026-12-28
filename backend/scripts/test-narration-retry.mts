@@ -1,9 +1,9 @@
-// Scratch test for the scriptwriter's one extra try (scriptHtmlOnce, notAScriptReason in
-// services/openai-tts.ts), with a fake chat client: no API calls, no database.
+// Scratch test for the scriptwriter's one extra try (scriptHtmlOnce, notAScriptReason) and its
+// input (scriptInputBody) in services/openai-tts.ts, with a fake chat client: no API calls, no database.
 // Run from backend/:  npx tsx scripts/test-narration-retry.mts
 // Not wired into any build.
 import assert from 'node:assert/strict';
-const { scriptHtmlOnce, notAScriptReason } = await import('../src/services/openai-tts.ts');
+const { scriptHtmlOnce, notAScriptReason, scriptInputBody } = await import('../src/services/openai-tts.ts');
 const article = '<p>' + 'This is a sentence of the article. '.repeat(400) + '</p>'; // ~14k chars
 const full = 'This is a sentence of the article. '.repeat(390);
 const fake = (replies: any[]) => {
@@ -31,5 +31,11 @@ await assert.rejects(scriptHtmlOnce(1, article, c, 'gpt-x', {}, 'sys'), (e: Erro
 // 5. a short article is never flagged by length
 assert.equal(notAScriptReason({ text: 'Short.', finishReason: 'stop' }, '<p>Short.</p>'), null);
 assert.match(notAScriptReason({ text: 'x', finishReason: 'length' }, '<p>Short.</p>')!, /cut off/);
+// 6. the file of a picture inside the text never reaches the model, the text and other pictures do
+const file = 'data:image/webp;base64,' + 'A'.repeat(50000);
+assert.equal(
+  scriptInputBody(`<p>One</p><img class="decorative" alt="a hill" src="${file}" srcset="${file} 2x"><p style="background:url('${file}')">Two <a href="https://example.com/data">data: a/b, c</a></p><img src="https://example.com/c.png" alt="c"><script>x</script>`).innerHTML,
+  '<p>One</p><img class="decorative" alt="a hill"><p>Two <a href="https://example.com/data">data: a/b, c</a></p><img src="https://example.com/c.png" alt="c">',
+);
 console.log('ALL RETRY CHECKS PASSED');
 process.exit(0);
