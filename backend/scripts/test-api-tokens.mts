@@ -11,7 +11,7 @@ const {
 } = await import('../src/services/api-tokens.ts');
 const {
   effectiveLimits, validateLimits, DEFAULT_LIMITS, MAX_LIMITS, parseGeneration, validateGeneration,
-  textMinutes, summaryMinutes, commentChars, episodeMinutes, CHARS_PER_MINUTE, UNKNOWN_EPISODE_MINUTES,
+  textMinutes, summaryMinutes, commentChars, plainTextChars, episodeMinutes, CHARS_PER_MINUTE, UNKNOWN_EPISODE_MINUTES,
 } = await import('../src/services/token-limits.ts');
 const { parseHttpUrl, parsePositiveInt } = await import('../src/services/token-actions.ts');
 
@@ -181,6 +181,11 @@ assert.equal(textMinutes(27634), 31, 'the 27,634-character article from the prod
 assert.equal(summaryMinutes(27634), 4, 'its summary counts a tenth, rounded up');
 assert.equal(summaryMinutes(99000), 11, "Zvi's AI #189 (110 minutes of narration) counts 11 for its summary");
 assert.equal(summaryMinutes(0), 1, 'a summary counts at least a minute');
+// A picture stored inside a text is one tag, however long its data
+const picture = `<img src="data:image/webp;base64,${'A'.repeat(500000)}" alt="A chart">`;
+assert.equal(plainTextChars(`<p>Hello</p>\n\n${picture}\n<p>big   <b>world</b></p>`), 'Hello big world'.length, 'tags, picture data and extra spaces do not count');
+assert.equal(plainTextChars('5 < 6 and 7 > 6'), 15, 'a smaller-than sign is not a tag');
+assert.equal(plainTextChars(null), 0);
 assert.equal(commentChars(JSON.stringify([{ content: '<p>abc</p>', replies: [{ content: 'de' }] }, { content: 'f' }])), 6);
 assert.equal(commentChars('not json'), 0);
 assert.equal(commentChars(null), 0);
@@ -341,6 +346,7 @@ console.log('✅ remote control commands and state, and Player Link for a sleepi
   // The same minutes the token limits charge
   assert.equal(estimateAudio({ content: body, comments: [], comment_count_total: 0 }, on).audio_minutes, textMinutes(9000));
   assert.equal(estimateAudio({ content: '', comments: null }, on).audio_minutes, 1, 'at least 1 minute');
+  assert.equal(estimateAudio({ content: `<p>${body}</p>${picture}`, comments: null }, on).audio_minutes, 10, 'the data of a picture in the text is not read out');
 
   // The image descriptions the audio reads (ImageAltTextService.narrationChars)
   const { imageNarration, EXPECTED_NARRATION_CHARS } = await import('../src/services/image-alt-text.ts');

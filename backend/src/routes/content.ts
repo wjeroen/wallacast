@@ -29,7 +29,7 @@ import { transcribeYouTubeVideo } from '../services/video-transcript.js';
 import { shapeTokenAdd, tokenBulk, lookupFeedItem, parseHttpUrl, parsePositiveInt, limitRefusal, existingItemIdForUrl } from '../services/token-actions.js';
 import { autoAudioSkipReason, audioEstimate, audioFields, AUDIO_IN_FLIGHT } from '../services/auto-audio.js';
 import { LIST_TEXT_CHARS } from '../config/processing.js';
-import { resolveGeneration, reserveMinutes, reserveItem, logChanges, summaryMinutes, episodeSummaryMinutes, commentChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
+import { resolveGeneration, reserveMinutes, reserveItem, logChanges, summaryMinutes, episodeSummaryMinutes, commentChars, plainTextChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
 import { bookmarkTexts, carryMarks, setHtmlMarks } from '../services/highlights.js';
 import { cleanRefs, cleanRanges, withRange, withoutRangeAt } from '../shared/highlights.js';
 import { MARKDOWN_ITEM_COLUMNS, loadCopyContentOptions, renderItemMarkdown, shortDescription, markdownFileName, uniqueFileName } from '../services/markdown-export.js';
@@ -1291,7 +1291,7 @@ router.post('/', async (req, res) => {
       skipReasons[what] = r.message.replace(/^This token/, `Token "${token.name}"`);
       return false;
     };
-    const itemChars = token ? String(processedContent || htmlContent || '').length + commentChars(extractedComments) : 0;
+    const itemChars = token ? plainTextChars(processedContent || htmlContent) + commentChars(extractedComments) : 0;
 
     // A token's summary of a podcast episode or video starts once its transcript is made
     // (summarizeAfterTranscript), but its minutes count now, and a skip is marked on the item
@@ -1534,9 +1534,9 @@ async function tokenMayGenerate(
 
 /** An item's text length for a token's minutes: its body plus its comments. */
 async function itemTextChars(id: number, userId: number, withComments = true): Promise<number> {
-  const r = await query('SELECT length(COALESCE(content, \'\')) AS chars, comments FROM content_items WHERE id = $1 AND user_id = $2', [id, userId]);
+  const r = await query('SELECT content, comments FROM content_items WHERE id = $1 AND user_id = $2', [id, userId]);
   const row = r.rows[0];
-  return row ? Number(row.chars || 0) + (withComments ? commentChars(row.comments) : 0) : 0;
+  return row ? plainTextChars(row.content) + (withComments ? commentChars(row.comments) : 0) : 0;
 }
 
 /** The share of a part's length that must really be heard before it counts as heard. */

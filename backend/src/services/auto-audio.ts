@@ -1,7 +1,7 @@
 import { getUserSetting } from './ai-providers.js';
 import { isEAForumUrl } from './article-fetcher.js';
 import { ImageAltTextService } from './image-alt-text.js';
-import { commentChars, textMinutes } from './token-limits.js';
+import { commentChars, plainTextChars, textMinutes } from './token-limits.js';
 
 /** The item fields that decide what an article's audio narrates. */
 export interface NarratedItem {
@@ -41,7 +41,7 @@ async function imageNarrationChars(item: NarratedItem): Promise<number> {
 /** The characters the length cap counts: the body's text and its image descriptions, plus its
  *  comments when the settings narrate them. */
 export async function narratedChars(item: NarratedItem): Promise<number> {
-  const body = String(item.content || item.html_content || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().length;
+  const body = plainTextChars(item.content || item.html_content);
   const comments = item.comments && (await settingsNarrateComments(item)) ? commentChars(item.comments) : 0;
   return body + (await imageNarrationChars(item)) + comments;
 }
@@ -98,7 +98,7 @@ export interface NarrationRules { narrateSource: boolean; maxComments: number; d
  *    rule the app's Generate button follows.
  *  - excludeComments undefined, a token's default: as with false, and only when the item has
  *    no more comments than max_narrated_comments.
- *  narrated_chars is the plain text (`content`), the image descriptions
+ *  narrated_chars is the readable text of `content` (plainTextChars), the image descriptions
  *  (ImageAltTextService.narrationChars) and those comments, the count the minute limits
  *  charge in POST /:id/generate-audio, and audio_minutes is that count at CHARS_PER_MINUTE
  *  (900, at least 1). The real audio is usually a little shorter or longer: the narration
@@ -112,7 +112,7 @@ export function estimateAudio(
   const narrateComments = excludeComments !== true && commentText > 0 && rules.narrateSource
     && (excludeComments === false || (Number(item.comment_count_total) || 0) <= rules.maxComments);
   const imageChars = rules.describeImages ? ImageAltTextService.narrationChars(item.html_content, item.image_alt_text_data) : 0;
-  const narrated_chars = String(item.content || '').length + imageChars + (narrateComments ? commentText : 0);
+  const narrated_chars = plainTextChars(item.content) + imageChars + (narrateComments ? commentText : 0);
   return { narrated_chars, audio_minutes: textMinutes(narrated_chars), comments_narrated: narrateComments };
 }
 
