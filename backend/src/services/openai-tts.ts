@@ -391,6 +391,11 @@ function htmlToNarrationText(html: string): string {
     const unwanted = doc.querySelectorAll('script, style, noscript, iframe, .x-post-author, .x-post-meta');
     unwanted.forEach(el => el.remove());
 
+    // A space after every block and line break: two paragraphs with nothing between their
+    // tags would otherwise be read as one word ("the end.The next")
+    doc.querySelectorAll('p, br, li, div, blockquote, pre, h1, h2, h3, h4, h5, h6, tr, td, th, figcaption')
+      .forEach(el => el.after(' '));
+
     // Handle links: Replace with anchor text + domain name
     // If the anchor text itself IS a URL (common in LessWrong/EA Forum comments),
     // replace it with just the domain name to avoid Kokoro reading full URLs
@@ -663,7 +668,7 @@ export function notAScriptMessage(reply: ScriptReply, articleChars: number, mode
 
 // Why a reply is not a usable script, or null when it is one.
 //  - The provider cut it off (finish_reason "length" or "content_filter"): it is
-//    incomplete whatever its length.
+//    incomplete whatever its length. scriptHtmlOnce works around "content_filter".
 //  - It is drastically shorter than the input, and tiny or conversational. A real
 //    script is roughly as long as the input text (it is a verbatim transformation),
 //    and a refusal or question is a few short paragraphs. A plain length ratio is
@@ -719,10 +724,44 @@ function splitBodyForScripting(body: any, targetChars: number): string[] {
   return chunks;
 }
 
+// OpenAI's filter stops a reply (finish_reason "content_filter") in the middle of a long
+// quote from a known text, at the same word on every try (item 3825, a quote of George
+// Orwell). The text around the quote passes, so a blocked piece is cut into smaller ones
+// until only the blocked block is left, and that block is read as it is, with the code that
+// reads the comments (user decision 2026-12-29). After this many calls, a piece that is
+// still blocked is read as it is without more cuts.
+const MAX_SCRIPT_CALLS = 40;
+
+// The two halves of a piece of HTML, cut between two blocks and about equally long, or null
+// when it is one block. Blocks inside a lone wrapper (a <div> around the article) count. A
+// quote, a list, a table, or a section written by an AI model stays whole: it is announced as one.
+function splitInHalves(html: string): [string, string] | null {
+  const doc = new JSDOM(html).window.document;
+  const blocksOf = (parent: Element) => Array.from(parent.childNodes).filter(n => (n.textContent || '').trim());
+  let blocks = blocksOf(doc.body);
+  while (blocks.length === 1 && (blocks[0] as Element).matches?.('div:not(.llm-content-block), section, article, main')) {
+    blocks = blocksOf(blocks[0] as Element);
+  }
+  if (blocks.length < 2) return null;
+
+  const lengths = blocks.map(n => (n.textContent || '').length);
+  const total = lengths.reduce((a, b) => a + b, 0);
+  let cut = 1;
+  let before = lengths[0];
+  while (cut < blocks.length - 1 && before + lengths[cut] / 2 < total / 2) before += lengths[cut++];
+  const htmlOf = (nodes: ChildNode[]) => {
+    const holder = doc.createElement('div');
+    nodes.forEach(n => holder.append(n));
+    return holder.innerHTML;
+  };
+  return [htmlOf(blocks.slice(0, cut)), htmlOf(blocks.slice(cut))];
+}
+
 // The script of one piece of HTML: a scriptwriter call (requestScript), and when
 // its reply is not a usable script (notAScriptReason), one more call. A second
-// failure throws NarrationScriptError with that reply. `part` is set when the
-// piece is one chunk of a longer article.
+// failure throws NarrationScriptError with that reply. A reply that the provider's
+// filter stopped gets no second try: its text is cut in halves, see MAX_SCRIPT_CALLS.
+// `part` names the piece when it is not the whole article, for example "PART 2 of 5".
 export async function scriptHtmlOnce(
   userId: number,
   html: string,
@@ -730,14 +769,32 @@ export async function scriptHtmlOnce(
   modelId: string,
   extraParams: Record<string, any>,
   systemPrompt: string,
-  part?: { index: number; total: number }
+  part?: string,
+  budget = { calls: MAX_SCRIPT_CALLS }
 ): Promise<string> {
-  const partLabel = part ? ` (part ${part.index + 1}/${part.total})` : '';
+  const partLabel = part ? ` (${part.toLowerCase()})` : '';
   const TRIES = 2;
   for (let attempt = 1; ; attempt++) {
+    budget.calls--;
     const { reply, scriptBody } = await requestScript(userId, html, openai, modelId, extraParams, systemPrompt, partLabel, part);
     const problem = notAScriptReason(reply, html);
     if (!problem) return scriptBody;
+
+    if (reply.finishReason === 'content_filter') {
+      const halves = budget.calls > 0 ? splitInHalves(html) : null;
+      if (!halves) {
+        const asItIs = htmlToNarrationText(html);
+        console.warn(`[TTS] ${modelId} was stopped by its provider's filter, so ${asItIs.length} characters are read as they are: "${asItIs.slice(0, 200)}"`);
+        return asItIs;
+      }
+      console.warn(`[TTS] ${modelId} was stopped by its provider's filter${partLabel}, cutting ${html.length} characters of HTML in two`);
+      const scripts: string[] = [];
+      for (const half of halves) {
+        scripts.push(await scriptHtmlOnce(userId, half, openai, modelId, extraParams, systemPrompt, 'ONE PART', budget));
+      }
+      return scripts.join('\n\n');
+    }
+
     console.error(`[TTS] Scriptwriter reply${partLabel} ${problem}, try ${attempt} of ${TRIES}, finish_reason=${reply.finishReason ?? '-'}, refusal=${reply.refusal ? JSON.stringify(reply.refusal) : '-'}`);
     console.error(`[TTS] === SCRIPTWRITER REPLY${partLabel} (first 4000 chars) ===`);
     console.error(reply.text.slice(0, 4000));
@@ -759,10 +816,10 @@ async function requestScript(
   extraParams: Record<string, any>,
   systemPrompt: string,
   partLabel: string,
-  part?: { index: number; total: number }
+  part?: string
 ): Promise<{ reply: ScriptReply; scriptBody: string }> {
   const partAddendum = part
-    ? `\n\nIMPORTANT: You are converting PART ${part.index + 1} of ${part.total} of one long article. The converted parts will be concatenated in order. Convert ONLY the text provided below, completely and in order. Do not add any introduction, recap, transition into or out of the part, or closing remarks. Start directly with the converted content.`
+    ? `\n\nIMPORTANT: You are converting ${part} of one long article. The converted parts will be concatenated in order. Convert ONLY the text provided below, completely and in order. Do not add any introduction, recap, transition into or out of the part, or closing remarks. Start directly with the converted content.`
     : '';
 
   const inputImageCount = (html.match(/An image is displayed showing.*?\./gs) || []).length;
@@ -785,6 +842,8 @@ async function requestScript(
   let reply = scriptReplyOf(response);
   let scriptBody = reply.text;
   console.log(`[TTS] Scriptwriter reply${partLabel}: ${scriptBody.length} chars, finish_reason=${reply.finishReason ?? '-'}, tokens_out=${response?.usage?.completion_tokens ?? '?'}`);
+  // Stopped halfway: the images behind that point are not dropped, scriptHtmlOnce cuts the text
+  if (reply.finishReason === 'content_filter') return { reply, scriptBody };
 
   // Validation and Retry
   const outputImageCount = (scriptBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
@@ -879,7 +938,7 @@ async function scriptArticleForListening(userId: number, htmlContent: string, op
       console.log(`[TTS] Article is very long (${cleanHtml.length} chars), scripting in ${pieces.length} chunks`);
       const parts: string[] = [];
       for (let i = 0; i < pieces.length; i++) {
-        parts.push(await scriptHtmlOnce(userId, pieces[i], openai, modelId, extraParams, systemPrompt, { index: i, total: pieces.length }));
+        parts.push(await scriptHtmlOnce(userId, pieces[i], openai, modelId, extraParams, systemPrompt, `PART ${i + 1} of ${pieces.length}`));
       }
       scriptBody = parts.join('\n\n');
     }
