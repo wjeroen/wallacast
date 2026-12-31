@@ -69,5 +69,13 @@ console.log(`   blocked everywhere: ${f8.inputs.length} calls`);
 // 9. one block, and an empty reply from the filter
 const f9 = fake([r('', 'content_filter')]);
 assert.equal(await scriptHtmlOnce(1, '<p>Only <b>this</b> text.</p>', f9, 'm', {}, 'sys'), 'Only this text.');
+// 10. a bullet list with one item reaches the model as normal text, other lists stay lists
+const input = (html: string) => scriptInputBody(html).innerHTML;
+assert.equal(input('<p>a</p><ul>\n<li>One <a href="#x">link</a></li>\n</ul><p>b</p>'), '<p>a</p><p>One <a href="#x">link</a></p><p>b</p>');
+assert.equal(input('<ul><li><p>One</p></li></ul>'), '<div><p>One</p></div>');
+assert.equal(input('<ul><li>One</li><li>Two</li></ul>'), '<ul><li>One</li><li>Two</li></ul>');
+assert.equal(input('<ol start="2"><li>Two</li></ol>'), '<ol start="2"><li>Two</li></ol>');
+assert.equal(input('<ul><li>One<ul><li>Inside</li></ul></li><li>Two</li></ul>'), '<ul><li>One<p>Inside</p></li><li>Two</li></ul>');
+assert.equal(input('<ul><li>One<ul><li>a</li><li>b</li></ul></li></ul>'), '<div>One<ul><li>a</li><li>b</li></ul></div>');
 console.log('ALL RETRY CHECKS PASSED');
 process.exit(0);

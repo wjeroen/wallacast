@@ -901,7 +901,9 @@ async function requestScript(
 /** The body of an article for the scriptwriter, without what only costs tokens there: scripts,
  *  styles, SVGs, and the files of pictures stored inside the text (`data:` addresses, often
  *  50,000 characters each). A picture that has a description is no longer an <img> here, unless
- *  not one picture of the item has one (injectImageNarrations). The rest of its tag stays. */
+ *  not one picture of the item has one (injectImageNarrations). The rest of its tag stays.
+ *  A bullet list with one item becomes normal text, because the model starts list items with
+ *  "First," and "Second,". A numbered list keeps its number, also with one item. */
 export function scriptInputBody(htmlContent: string): HTMLElement {
   const doc = new JSDOM(htmlContent).window.document;
 
@@ -913,6 +915,14 @@ export function scriptInputBody(htmlContent: string): HTMLElement {
     for (const { name, value } of Array.from(el.attributes)) {
       if (/data:[a-z]+\/[^,]*,/i.test(value)) el.removeAttribute(name);
     }
+  });
+
+  doc.body.querySelectorAll('ul').forEach(list => {
+    const item = list.firstElementChild;
+    if (list.children.length !== 1 || item?.tagName !== 'LI') return;
+    const text = doc.createElement(item.querySelector('p, div, ul, ol, blockquote, pre, table, figure') ? 'div' : 'p');
+    text.append(...Array.from(item.childNodes));
+    list.replaceWith(text);
   });
   return doc.body;
 }
