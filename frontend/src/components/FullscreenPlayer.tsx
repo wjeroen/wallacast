@@ -196,8 +196,11 @@ const TAB_LABELS: Record<TabType, string> = {
 // See the movement loop for why this value and not a faster one.
 const SUMMARY_SCROLL_EASING = 0.08;
 
-// Summary-tab auto-scroll: how long the page must be still after a scroll by hand before it
-// goes back to the audio.
+// The same fraction for the way back to the audio after a scroll by hand.
+const SUMMARY_RETURN_EASING = 0.15;
+
+// Summary-tab auto-scroll: how long the page must be still after a scroll with the wheel, the
+// keyboard, or the scrollbar before it goes back to the audio. A finger says itself when it lets go.
 const SUMMARY_SCROLL_REST_MS = 200;
 
 const TAB_ICONS: Record<TabType, LucideIcon> = {
@@ -1538,35 +1541,52 @@ export function FullscreenPlayer({
   // playback rate. At 0.08 the response time is ~200ms, close to the 250ms between
   // target updates, so consecutive steps blend instead of pulsing; the resulting lag
   // behind the target is a few pixels. The fraction follows the time since the last frame,
-  // because a phone that draws 15 frames a second took four times as long. Once converged
-  // (audio paused, or parked in an end dead zone) every frame is a compare and a return.
+  // so the speed is the same at 60 and at 120 frames a second. Once converged (audio paused,
+  // or parked in an end dead zone) every frame is a compare and a return.
   // requestAnimationFrame also stops itself while the app is backgrounded.
   //
-  // A scroll by hand always wins: the loop does not move the page while a finger is on it
-  // or while it still rolls. When both moved it at the same time, it jumped back and forth
-  // (user's screen recording, 2026-12-28). Once the page is still, it goes back to the audio,
-  // also at the start, where the target stands still at 0. Paused audio sets no new target,
-  // so there the page stays where the user put it, as on the Transcript tab.
+  // A scroll by hand wins while it lasts: the loop does not move the page while a finger is
+  // on it. When both move it at the same time, Chrome shows the two places in turn, up to 120
+  // times a second (user's screen recording, 2026-12-28; seen in Chrome 159, not in Chrome 131,
+  // with the same code). The moment the finger lets go, the page goes back to the audio, without
+  // rolling on (user, 2026-12-31). Paused audio leaves the page where the user puts it.
+  const summaryPlayingRef = useRef(isPlaying);
+  useEffect(() => { summaryPlayingRef.current = isPlaying; }, [isPlaying]);
   useEffect(() => {
     if (!summaryAutoScrollOn) return;
     const container = tabContentRef.current;
     if (!container) return;
     summaryScrollPosRef.current = container.scrollTop;
     let finger = false;
+    let moved = false;
+    let returning = false;
     let restUntil = 0;
     const byHand = () => {
+      moved = true;
+      returning = true;
       restUntil = performance.now() + SUMMARY_SCROLL_REST_MS;
-      summaryTargetRef.current = null;
       summaryScrollPosRef.current = null;
+      if (!summaryPlayingRef.current) summaryTargetRef.current = null;
     };
-    const onTouch = (e: TouchEvent) => { finger = e.touches.length > 0; byHand(); };
-    // Wheel, keyboard and scrollbar too: any position this loop did not write itself
+    const onTouchStart = () => { finger = true; moved = false; };
+    const onTouchEnd = (e: TouchEvent) => {
+      finger = e.touches.length > 0;
+      if (finger || !moved || !summaryPlayingRef.current) return;
+      restUntil = 0;
+      // A page that cannot scroll for two frames stops rolling. Not where the scrollbar takes
+      // room, because the text would jump to another width.
+      if (container.offsetWidth > container.clientWidth) return;
+      container.style.overflowY = 'hidden';
+      requestAnimationFrame(() => requestAnimationFrame(() => { container.style.overflowY = ''; }));
+    };
+    // Any position that this loop did not write itself
     const onScroll = () => {
       const own = summaryScrollPosRef.current;
       if (own === null || Math.abs(container.scrollTop - own) > 2) byHand();
     };
-    const touchEvents = ['touchstart', 'touchend', 'touchcancel'] as const;
-    touchEvents.forEach(type => container.addEventListener(type, onTouch, { passive: true }));
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('touchend', onTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
     container.addEventListener('scroll', onScroll, { passive: true });
 
     let last = performance.now();
@@ -1580,15 +1600,19 @@ export function FullscreenPlayer({
       if (target === null) return;
       const current = summaryScrollPosRef.current ?? container.scrollTop;
       const delta = target - current;
+      if (Math.abs(delta) < 1) returning = false;
       if (Math.abs(delta) < 0.25) return;
-      const next = current + delta * (1 - (1 - SUMMARY_SCROLL_EASING) ** frames);
+      const next = current + delta * (1 - (1 - (returning ? SUMMARY_RETURN_EASING : SUMMARY_SCROLL_EASING)) ** frames);
       summaryScrollPosRef.current = next;
       container.scrollTop = next;
     });
     return () => {
       cancelAnimationFrame(frame);
-      touchEvents.forEach(type => container.removeEventListener(type, onTouch));
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('touchend', onTouchEnd);
+      container.removeEventListener('touchcancel', onTouchEnd);
       container.removeEventListener('scroll', onScroll);
+      container.style.overflowY = '';
       summaryScrollPosRef.current = null;
     };
   }, [summaryAutoScrollOn]);
