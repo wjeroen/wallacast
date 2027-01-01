@@ -23,6 +23,7 @@ import { resolveCustomPrompt } from './prompt-resolver.js';
 import { isEAForumUrl } from './article-fetcher.js';
 import { cutText } from './text-cut.js';
 import { isXPostHtml } from './x-post.js';
+import { PHRASES, alignmentLanguageRule, spokenDate, spokenLanguageFor, spokenReactions, type SpokenLanguage } from './narration-language.js';
 
 // Default read-along alignment rules/examples block (user-editable via Settings -> prompt-registry.ts).
 // This is the stable instruction portion of the alignment prompt; the element list and transcript are
@@ -231,27 +232,6 @@ function findImageDescription(src: string, descriptions: Record<string, string>,
   return null;
 }
 
-// Mirror of formatDateForNarration in openai-tts.ts (not imported from there:
-// openai-tts already imports this module, so importing back would be a cycle).
-// The byline element's TEXT must use the narrated phrasing ("10th of July 2026"),
-// not the displayed one ("July 10, 2026"), so the alignment LLM sees the same
-// words Whisper heard. Keep the two functions in sync.
-function formatDateSpoken(dateString: string): string {
-  try {
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return dateString;
-    const day = date.getDate();
-    const month = date.toLocaleDateString('en-US', { month: 'long' });
-    const year = date.getFullYear();
-    const suffix = ['th', 'st', 'nd', 'rd'];
-    const v = day % 100;
-    const ordinalDay = day + (suffix[(v - 20) % 10] || suffix[v] || suffix[0]);
-    return `${ordinalDay} of ${month} ${year}`;
-  } catch {
-    return dateString;
-  }
-}
-
 /**
  * Extract block-level elements from HTML content.
  * Returns elements in document order, filtering out nested duplicates.
@@ -264,8 +244,10 @@ export function extractContentElements(
   publishedAt?: string,
   karma?: number,
   url?: string,
-  imageAltTextData?: any
+  imageAltTextData?: any,
+  language: SpokenLanguage = 'en'
 ): ContentElement[] {
+  const say = PHRASES[language];
   const elements: ContentElement[] = [];
 
   // Add metadata elements (these ARE spoken in the audio, kept as separate
@@ -275,7 +257,7 @@ export function extractContentElements(
     elements.push({
       type: 'title',
       html: `<h2>${escapeHtml(title)}</h2>`,
-      text: `Title: ${title}.`,
+      text: say.title(title),
     });
   }
 
@@ -289,7 +271,7 @@ export function extractContentElements(
   if (author) {
     const cleanAuthor = author.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '').trim();
     bylineHtmlParts.push(`By ${escapeHtml(cleanAuthor)}`);
-    bylineText += `Written by ${cleanAuthor}.`;
+    bylineText += say.writtenBy(cleanAuthor);
   }
   if (publishedAt) {
     try {
@@ -299,7 +281,7 @@ export function extractContentElements(
         const formatted = date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
         bylineHtmlParts.push(escapeHtml(formatted));
         // Spoken form for the matcher text, display form for the html above.
-        bylineText += `${bylineText ? ' ' : ''}Published on ${formatDateSpoken(publishedAt)}.`;
+        bylineText += `${bylineText ? ' ' : ''}${say.publishedOn(spokenDate(publishedAt, language))}`;
       }
     } catch { /* ignore */ }
   }
@@ -310,7 +292,7 @@ export function extractContentElements(
     const isSubstackSrc = !!(url && url.includes('substack.com'));
     const karmaLabel = isSubstackSrc ? (karma === 1 ? 'like' : 'likes') : (karma === 1 ? 'upvote' : 'upvotes');
     bylineHtmlParts.push(`${karma} ${karmaLabel}`);
-    bylineText += `${bylineText ? ' ' : ''}It has ${karma} ${karmaLabel}.`;
+    bylineText += `${bylineText ? ' ' : ''}${say.itHas(isSubstackSrc ? say.likes(karma) : say.upvotes(karma))}`;
   }
   if (bylineHtmlParts.length > 0) {
     elements.push({
@@ -411,7 +393,7 @@ export function extractContentElements(
         clone.querySelectorAll('.tweet-author, .tweet-footer').forEach(n => n.remove());
         const body = (clone.textContent || '').trim();
         if (author && body) {
-          elements.push({ type: 'tweet', html: (el as Element).outerHTML, text: `A tweet by ${author}: ${body}` });
+          elements.push({ type: 'tweet', html: (el as Element).outerHTML, text: `${say.tweetBy(author)} ${body}` });
         } else if (text) {
           // Legacy/unnormalized tweet markup: fall back to a plain quote element
           elements.push({ type: 'blockquote', html: (el as Element).outerHTML, text: `Quote: ${text}` });
@@ -477,7 +459,7 @@ export function extractContentElements(
         elements.push({
           type: 'llm-block',
           html: wrappedHtml,
-          text: isFirst ? `The following was written by ${modelName}: ${descText}` : descText,
+          text: isFirst ? `${say.aiStart(modelName)} ${descText}` : descText,
         });
         isFirst = false;
       }
@@ -486,7 +468,7 @@ export function extractContentElements(
         elements.push({
           type: 'llm-block',
           html: (el as Element).outerHTML,
-          text: `The following was written by ${modelName}: ${text}`,
+          text: `${say.aiStart(modelName)} ${text}`,
         });
       }
     } else if (elements.length > 0 && ((el as Element).classList?.contains('x-post-author') || (el as Element).classList?.contains('x-post-meta'))) {
@@ -552,65 +534,18 @@ export function extractContentElements(
 }
 
 /**
- * Format a date string into ordinal narration form: "23rd of January 2026"
- * Must match openai-tts.ts formatDateForNarration() exactly.
- */
-function formatDateForLLM(dateString: string): string {
-  try {
-    const date = new Date(dateString);
-    // new Date(bad) never throws, it yields an Invalid Date. Guard so we never emit
-    // "NaNth of Invalid Date NaN"; fall back to the raw input string instead.
-    if (isNaN(date.getTime())) return dateString;
-    const day = date.getDate();
-    const month = date.toLocaleDateString('en-US', { month: 'long' });
-    const year = date.getFullYear();
-    const suffix = ['th', 'st', 'nd', 'rd'];
-    const v = day % 100;
-    const ordinalDay = day + (suffix[(v - 20) % 10] || suffix[v] || suffix[0]);
-    return `${ordinalDay} of ${month} ${year}`;
-  } catch {
-    return dateString;
-  }
-}
-
-/**
- * Format karma/reactions into narration text: "8 upvotes, 3 agreement" (or "8 likes" for Substack)
- * Must match openai-tts.ts formatReactionsForNarration() exactly.
- */
-function formatReactionsForLLM(karma?: number, extendedScore?: Record<string, number>, isLessWrong: boolean = false, isSubstack: boolean = false): string {
-  const parts: string[] = [];
-  if (karma !== undefined && karma !== null) {
-    const label = isSubstack ? (karma === 1 ? 'like' : 'likes') : (karma === 1 ? 'upvote' : 'upvotes');
-    parts.push(`${karma} ${label}`);
-  }
-  if (extendedScore) {
-    if (isLessWrong) {
-      if (typeof extendedScore.agreement === 'number') {
-        parts.push(`${extendedScore.agreement} agreement`);
-      }
-    } else {
-      for (const [reaction, count] of Object.entries(extendedScore)) {
-        if (count > 0 && reaction !== 'baseScore') {
-          parts.push(`${count} ${reaction}`);
-        }
-      }
-    }
-  }
-  return parts.join(', ');
-}
-
-/**
  * Flatten nested comments into a linear list with depth tracking.
  * The `text` field matches the TTS scriptwriter's spoken format so the LLM
  * can find the comment HEADER ("Username on Date with N upvotes:") in the transcript,
  * not just the comment body text.
  */
-function extractCommentElements(comments: any[], depth: number = 0, parentUsername?: string, isLessWrong: boolean = false, isSubstack: boolean = false): ContentElement[] {
+function extractCommentElements(comments: any[], depth: number = 0, parentUsername?: string, isLessWrong: boolean = false, isSubstack: boolean = false, language: SpokenLanguage = 'en'): ContentElement[] {
+  const say = PHRASES[language];
   const elements: ContentElement[] = [];
 
   for (const comment of comments) {
     // Strip emojis from username (same as TTS scriptwriter)
-    const username = ((comment.username || 'Anonymous') as string)
+    const username = ((comment.username || say.anonymous) as string)
       .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '').trim();
     const commentHtml = comment.content || '';
     const plainText = commentHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -620,14 +555,14 @@ function extractCommentElements(comments: any[], depth: number = 0, parentUserna
     // Reply:     "A reply to ParentUser by Username on 23rd of January 2026 with 3 upvotes"
     let intro = '';
     if (depth > 0 && parentUsername) {
-      intro = `A reply to ${parentUsername} by ${username}`;
+      intro = say.replyTo(parentUsername, username);
     } else {
       intro = `${username}`;
     }
-    const date = comment.date ? formatDateForLLM(comment.date) : '';
-    if (date) intro += ` on ${date}`;
-    const reactions = formatReactionsForLLM(comment.karma, comment.extendedScore, isLessWrong, isSubstack);
-    if (reactions) intro += ` with ${reactions}`;
+    const date = comment.date ? spokenDate(comment.date, language) : '';
+    if (date) intro += say.onDate(date);
+    const reactions = spokenReactions(comment.karma, comment.extendedScore, isLessWrong, isSubstack, language);
+    if (reactions) intro += say.withVotes(reactions);
 
     const llmText = `${intro}: ${plainText}`;
 
@@ -645,7 +580,7 @@ function extractCommentElements(comments: any[], depth: number = 0, parentUserna
     });
 
     if (comment.replies && comment.replies.length > 0) {
-      elements.push(...extractCommentElements(comment.replies, depth + 1, username, isLessWrong, isSubstack));
+      elements.push(...extractCommentElements(comment.replies, depth + 1, username, isLessWrong, isSubstack, language));
     }
   }
 
@@ -758,6 +693,9 @@ export async function generateLLMAlignment(
   // For text items, html_content may be null if created before the fix. Fall back to content column
   const htmlForAlignment = content.html_content || (content.type === 'text' ? (content.content || '') : '');
 
+  // The same rule as the audio, so the elements hold the words that the narrator says
+  const language = await spokenLanguageFor(userId, htmlForAlignment);
+
   // Extract content elements from HTML
   const contentElements = extractContentElements(
     htmlForAlignment,
@@ -766,7 +704,8 @@ export async function generateLLMAlignment(
     content.published_at,
     content.karma,
     content.url,
-    imageAltTextData
+    imageAltTextData,
+    language
   );
 
   // Extract comment elements, but only if comments were narrated in the audio.
@@ -801,7 +740,7 @@ export async function generateLLMAlignment(
         : content.comments;
 
       if (comments && Array.isArray(comments) && comments.length > 0) {
-        commentElements = extractCommentElements(comments, 0, undefined, isLessWrong, isSubstack);
+        commentElements = extractCommentElements(comments, 0, undefined, isLessWrong, isSubstack, language);
       }
     } catch (e) {
       console.error('[LLM-Align] Failed to parse comments:', e);
@@ -824,7 +763,7 @@ export async function generateLLMAlignment(
     allElements.push({
       type: 'comment-divider',
       html: '',
-      text: `Now, let's move on to the comments section, where ${commentCount} ${commentCount === 1 ? 'reader has' : 'readers have'} shared their thoughts.`,
+      text: PHRASES[language].comments(commentCount),
     });
     allElements.push(...commentElements);
   }
@@ -919,7 +858,7 @@ export async function generateLLMAlignment(
   console.log(`[LLM-Align] DIAGNOSTIC: Timed transcript preview (first 500 chars of ${timedTranscript.length} total):\n${timedTranscript.slice(0, 500)}${timedTranscript.length > 500 ? '\n  ...' : ''}`);
 
   // Build the shared rules/examples section used by all prompts (single or batched)
-  const sharedRules = await resolveCustomPrompt(userId, 'prompt_alignment_rules', ALIGNMENT_RULES_DEFAULT);
+  const sharedRules = await resolveCustomPrompt(userId, 'prompt_alignment_rules', ALIGNMENT_RULES_DEFAULT) + alignmentLanguageRule(language);
 
   // Helper: build prompt for a set of element indices
   function buildAlignmentPrompt(

@@ -21,6 +21,7 @@ const VALID_SETTING_KEYS = [
   'anthropic_api_key',
   'gemini_api_key',        // NEW: For image alt-text generation
   'youtube_api_key',       // YouTube Data API key: a video's description, date and length (services/youtube.ts)
+  'google_tts_api_key',    // Google Cloud Text-to-Speech key: the voice for Dutch and French texts (services/google-tts.ts)
   // Wallabag settings
   'wallabag_url',
   'wallabag_client_id',
@@ -93,6 +94,7 @@ const SECRET_KEYS = [
   'anthropic_api_key',
   'gemini_api_key',        // NEW: Mask Gemini key
   'youtube_api_key',
+  'google_tts_api_key',
   'wallabag_client_secret',
   'wallabag_password',
   'wallabag_access_token',

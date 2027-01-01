@@ -5,6 +5,7 @@ import { getUserSetting } from './ai-providers.js';
 import { resolveCustomPrompt } from './prompt-resolver.js';
 import { PROCESSING_CONFIG } from '../config/processing.js';
 import { safeFetch } from './url-guard.js';
+import { PHRASES, imageLanguageRule, type SpokenLanguage } from './narration-language.js';
 
 // Default prompt for generating audio-friendly image descriptions. User-editable via Settings
 // (registered in prompt-registry.ts as `prompt_image_description`). Same prompt for Gemini + OpenRouter.
@@ -20,8 +21,8 @@ Important Constraints:
 - **DO NOT GUESS** the content based on context or filenames.`;
 
 /** What the audio says for an image */
-export function imageNarration(description: string): string {
-  return `An image is displayed showing ${description}. End of the image description.`;
+export function imageNarration(description: string, language: SpokenLanguage = 'en'): string {
+  return `${PHRASES[language].imageStart} ${description}. ${PHRASES[language].imageEnd}`;
 }
 
 /** The length of an image's narration before it has a description, in characters: `few` for
@@ -133,10 +134,13 @@ function retryReason(error: any): string | null {
 
 export class ImageAltTextService {
   private userId: number;
+  private language: SpokenLanguage;
   private cachedModel: string | null = null;
 
-  constructor(userId: number) {
+  /** `language` is the language of the audio, in which new descriptions are written. */
+  constructor(userId: number, language: SpokenLanguage = 'en') {
     this.userId = userId;
+    this.language = language;
   }
 
   // Model for image descriptions (Settings → free-text). The effective default depends on
@@ -564,7 +568,7 @@ export class ImageAltTextService {
   // null here, gave up after one try, AND reported the image as decorative.
   const imageData = await this.downloadImage(imageUrl);
 
-  const prompt = await resolveCustomPrompt(this.userId, 'prompt_image_description', IMAGE_DESCRIPTION_DEFAULT);
+  const prompt = await resolveCustomPrompt(this.userId, 'prompt_image_description', IMAGE_DESCRIPTION_DEFAULT) + imageLanguageRule(this.language);
 
   try {
     // Provider: 'gemini' (native SDK, default), 'deepinfra' (Gemma 4), 'openai' (GPT-6 Luna),

@@ -30,6 +30,7 @@ import { shapeTokenAdd, tokenBulk, lookupFeedItem, parseHttpUrl, parsePositiveIn
 import { autoAudioSkipReason, audioEstimate, audioFields, AUDIO_IN_FLIGHT } from '../services/auto-audio.js';
 import { LIST_TEXT_CHARS } from '../config/processing.js';
 import { resolveGeneration, reserveMinutes, reserveItem, logChanges, summaryMinutes, episodeSummaryMinutes, commentChars, plainTextChars, episodeMinutes, SUMMARY_AUDIO_MINUTES } from '../services/token-limits.js';
+import { spokenLanguageFor } from '../services/narration-language.js';
 import { bookmarkTexts, carryMarks, setHtmlMarks } from '../services/highlights.js';
 import { cleanRefs, cleanRanges, withRange, withoutRangeAt } from '../shared/highlights.js';
 import { MARKDOWN_ITEM_COLUMNS, loadCopyContentOptions, renderItemMarkdown, shortDescription, markdownFileName, uniqueFileName } from '../services/markdown-export.js';
@@ -1807,8 +1808,12 @@ router.patch('/:id', async (req, res) => {
               const downloadUrl = (type === 'article' || type === 'text')
                 ? `${audio_url}${audio_url.includes('?') ? '&' : '?'}t=${audioToken(Number(id))}`
                 : audio_url;
+              // Audio in a Google voice has the language of its text (services/narration-language.ts)
+              const textRow = type === 'podcast_episode' ? null : await query('SELECT coalesce(html_content, content) AS text FROM content_items WHERE id = $1', [id]);
+              const language = await spokenLanguageFor(req.user!.userId, textRow?.rows[0]?.text || '');
               const result = await transcribeWithTimestamps(downloadUrl, req.user!.userId,
-                type === 'podcast_episode' ? { id: Number(id), cacheHost: shouldCachePodcastHost(audio_url) } : undefined);
+                type === 'podcast_episode' ? { id: Number(id), cacheHost: shouldCachePodcastHost(audio_url) } : undefined,
+                language === 'en' ? undefined : language);
 
               // Decide up front whether LLM alignment will run (articles/texts that have a body).
               // The frontend stops polling the instant generation_status turns terminal, so we must

@@ -217,11 +217,12 @@ const NEMOTRON_PART_SECONDS = 55 * 60;
 // Call DeepInfra's native inference endpoint (NOT the OpenAI-compatible one) so the safety params
 // above are actually honored. Native response returns words as { start, end, text }; we remap
 // `text` -> `word` so the rest of the pipeline is unchanged.
-async function transcribeFileDeepInfra(filePath: string, apiKey: string, model: string): Promise<ChunkResult> {
+async function transcribeFileDeepInfra(filePath: string, apiKey: string, model: string, language?: string): Promise<ChunkResult> {
   const fileBuffer = await fs.readFile(filePath);
   const form = new FormData();
   form.append('audio', new Blob([fileBuffer], { type: 'audio/mpeg' }), 'audio.mp3');
   for (const [key, value] of Object.entries(DEEPINFRA_WHISPER_PARAMS)) form.append(key, value);
+  if (language) form.append('language', language);
   if (isNemotron(model)) form.append('diarize', 'true');
 
   const url = `https://api.deepinfra.com/v1/inference/${model}`;
@@ -265,8 +266,8 @@ async function transcribeFileDeepInfra(filePath: string, apiKey: string, model: 
 // Transcribe a single audio file. No prompt is sent: condition_on_previous_text=false handles
 // continuity, and feeding the previous chunk's tail as a prompt is exactly what seeds
 // cross-chunk loops.
-async function transcribeFile(filePath: string, config: TranscriptionConfig, label: string): Promise<ChunkResult> {
-  return withChunkRetry(() => transcribeFileDeepInfra(filePath, config.apiKey, config.model), label);
+async function transcribeFile(filePath: string, config: TranscriptionConfig, label: string, language?: string): Promise<ChunkResult> {
+  return withChunkRetry(() => transcribeFileDeepInfra(filePath, config.apiKey, config.model, language), label);
 }
 
 // At most this many downloaded episodes are transcribed at once. Each one holds the whole
@@ -390,7 +391,10 @@ export async function transcribeWithTimestamps(
   // A podcast episode: its download is measured for loudness and the cache copy kept in step
   // with it (settlePodcastFile). cacheHost: the host is one the cache always keeps
   // (shouldCachePodcastHost), the callers check the stored audio_url.
-  podcast?: { id: number; cacheHost: boolean }
+  podcast?: { id: number; cacheHost: boolean },
+  // The language of the audio, when it is known. Without it, large-v3-turbo took a Dutch test
+  // audio for English and wrote half of it in English (2027-01-01).
+  language?: string
 ): Promise<{
   text: string;
   words: TranscriptWord[];
@@ -476,7 +480,7 @@ export async function transcribeWithTimestamps(
         const chunkDuration = await getAudioDuration(chunkFiles[i]);
         console.log(`Transcribing chunk ${i + 1}/${chunkFiles.length} (${chunkDuration.toFixed(1)}s) using model ${model}...`);
 
-        const { text, words } = await transcribeFile(chunkFiles[i], config, `Chunk ${i + 1}/${chunkFiles.length}`);
+        const { text, words } = await transcribeFile(chunkFiles[i], config, `Chunk ${i + 1}/${chunkFiles.length}`, language);
 
         transcriptText += (i > 0 ? ' ' : '') + text;
 
@@ -504,7 +508,7 @@ export async function transcribeWithTimestamps(
       }
 
       console.log(`Transcribing file using model ${model}...`);
-      const { text, words } = await transcribeFile(fileToTranscribe, config, 'Single file');
+      const { text, words } = await transcribeFile(fileToTranscribe, config, 'Single file', language);
 
       transcriptText = text;
       allWords = words;

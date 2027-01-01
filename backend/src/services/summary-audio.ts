@@ -5,6 +5,7 @@ import { getTempDir } from '../config/storage.js';
 import { getAudioDuration } from './audio-utils.js';
 import { saveAudioFile, deleteAudioFile } from './audio-storage.js';
 import { generateArticleAudio, buildNarrationIntro, TTSError } from './openai-tts.js';
+import { PHRASES, spokenLanguageFor } from './narration-language.js';
 
 // TTS audio of the item's stored summary text, a second independent audio per item.
 // Deliberately minimal compared to the main pipeline: the summary is already plain
@@ -132,7 +133,8 @@ export async function generateSummaryAudioForContent(contentId: number, isAutoRe
     // Same spoken header the full audio uses, with "Summary of" in place of the
     // "Title:" announcement. Untitled items get no header at all.
     const parts: string[] = [];
-    const intro = buildNarrationIntro(item, 'summary').trim();
+    const language = await spokenLanguageFor(userId, `${summary} ${commentSummary || ''}`);
+    const intro = buildNarrationIntro(item, 'summary', language).trim();
     if (intro) parts.push(intro);
     parts.push(summary.trim());
 
@@ -142,11 +144,7 @@ export async function generateSummaryAudioForContent(contentId: number, isAutoRe
     // comments divider (both include nested replies).
     if (commentSummary && commentSummary.trim()) {
       const commentCount = Number(item.comment_count_total) || 0;
-      parts.push(
-        commentCount > 0
-          ? `Summary of ${commentCount} ${commentCount === 1 ? 'comment' : 'comments'}.`
-          : 'Summary of the comments.'
-      );
+      parts.push(PHRASES[language].summaryOfComments(commentCount));
       parts.push(commentSummary.trim());
     }
     const narrationText = parts.join('\n\n');
@@ -154,7 +152,7 @@ export async function generateSummaryAudioForContent(contentId: number, isAutoRe
     console.log(`[SummaryAudio] Generating for content ${contentId} (${narrationText.length} chars)`);
     // No options.contentId: generateArticleAudio must not touch the main audio's
     // generation_status/progress columns while narrating the summary.
-    const { buffer } = await generateArticleAudio(narrationText, userId, { maxAttempts: SUMMARY_AUDIO_ATTEMPTS });
+    const { buffer } = await generateArticleAudio(narrationText, userId, { maxAttempts: SUMMARY_AUDIO_ATTEMPTS, language });
 
     const savedToDisk = await saveAudioFile(summaryAudioKey(contentId), buffer);
     if (!savedToDisk) {

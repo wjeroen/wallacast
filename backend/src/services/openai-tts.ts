@@ -18,6 +18,8 @@ import { settingsNarrateComments } from './auto-audio.js';
 import { logMemory } from './memory-log.js';
 import { cutText, wholeEnd } from './text-cut.js';
 import { isXPostHtml } from './x-post.js';
+import { PHRASES, languageOf, narrationLanguageRules, spokenDate, spokenLanguageFor, spokenReactions, type SpokenLanguage } from './narration-language.js';
+import { googleVoiceFor, GOOGLE_MAX_BYTES } from './google-tts.js';
 
 // Default scriptwriter prompts (user-editable via Settings -> prompt-registry.ts). The main prompt
 // turns article HTML into a TTS script; the retry addendum is appended when the first pass drops
@@ -272,26 +274,6 @@ function countAllComments(comments: any[]): number {
   return count;
 }
 
-function formatDateForNarration(dateString: string): string {
-  try {
-    const date = new Date(dateString);
-    // new Date(bad) never throws, it yields an Invalid Date. Guard so we never narrate
-    // "NaNth of Invalid Date NaN"; fall back to the raw input string instead.
-    if (isNaN(date.getTime())) return dateString;
-    const day = date.getDate();
-    const month = date.toLocaleDateString('en-US', { month: 'long' });
-    const year = date.getFullYear();
-
-    const suffix = ['th', 'st', 'nd', 'rd'];
-    const v = day % 100;
-    const ordinalDay = day + (suffix[(v - 20) % 10] || suffix[v] || suffix[0]);
-
-    return `${ordinalDay} of ${month} ${year}`;
-  } catch (e) {
-    return dateString;
-  }
-}
-
 export interface NarrationIntroSource {
   type?: string | null;
   title?: string | null;
@@ -314,74 +296,40 @@ export interface NarrationIntroSource {
 //
 // Returns '' for untitled items (nothing useful to announce), otherwise a block ending
 // in a blank line so the narration text can be concatenated directly.
-export function buildNarrationIntro(content: NarrationIntroSource, mode: 'full' | 'summary'): string {
+export function buildNarrationIntro(content: NarrationIntroSource, mode: 'full' | 'summary', language: SpokenLanguage = 'en'): string {
   if (!content.title) return '';
+  const say = PHRASES[language];
   const author = (content.author || '')
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
     .trim();
+  const published = content.published_at ? `${say.publishedOn(spokenDate(content.published_at, language))} ` : '';
 
   // A video's summary names the channel that made it
   if (mode === 'summary' && content.type === 'video') {
-    let videoIntro = author ? `Summary of ${content.title}, a video by ${author}. ` : `Summary of ${content.title}. `;
-    if (content.published_at) videoIntro += `Published on ${formatDateForNarration(content.published_at)}. `;
-    return videoIntro + '\n\n';
+    return `${author ? say.summaryOfVideo(content.title, author) : say.summaryOf(content.title)} ${published}\n\n`;
   }
 
   if (mode === 'summary' && content.type === 'podcast_episode') {
-    let podcastIntro = content.podcast_show_name
-      ? `Summary of ${content.title}, an episode of ${content.podcast_show_name}. `
-      : `Summary of ${content.title}. `;
-    if (content.published_at) podcastIntro += `Published on ${formatDateForNarration(content.published_at)}. `;
-    return podcastIntro + '\n\n';
+    return `${content.podcast_show_name ? say.summaryOfEpisode(content.title, content.podcast_show_name) : say.summaryOf(content.title)} ${published}\n\n`;
   }
 
   // An X post's title is only its first words, which the narration reads next anyway
-  let intro = mode === 'summary' ? `Summary of ${content.title}. ` : isXPostHtml(content.html_content) ? '' : `Title: ${content.title}. `;
-  if (author) intro += `Written by ${author}. `;
-  if (content.published_at) intro += `Published on ${formatDateForNarration(content.published_at)}. `;
+  let intro = mode === 'summary' ? `${say.summaryOf(content.title)} ` : isXPostHtml(content.html_content) ? '' : `${say.title(content.title)} `;
+  if (author) intro += `${say.writtenBy(author)} `;
+  intro += published;
   if (content.karma !== undefined && content.karma !== null) {
     // Substack calls them likes; forums call them upvotes. Matches the
-    // comment narration (formatReactionsForNarration) and the player UI.
+    // comment narration (spokenReactions) and the player UI.
     const isSubstackSrc = (content.url || '').includes('substack.com');
-    const karmaLabel = isSubstackSrc
-      ? (content.karma === 1 ? 'like' : 'likes')
-      : (content.karma === 1 ? 'upvote' : 'upvotes');
-    intro += `It has ${content.karma} ${karmaLabel}. `;
+    intro += `${say.itHas(isSubstackSrc ? say.likes(content.karma) : say.upvotes(content.karma))} `;
   }
   return intro + '\n\n';
 }
 
-function formatReactionsForNarration(karma?: number, extendedScore?: Record<string, number>, isLessWrong: boolean = false, isSubstack: boolean = false): string {
-  const parts: string[] = [];
-
-  // Substack uses "likes", EA Forum/LessWrong use "upvotes"
-  if (karma !== undefined && karma !== null) {
-    const label = isSubstack ? (karma === 1 ? 'like' : 'likes') : (karma === 1 ? 'upvote' : 'upvotes');
-    parts.push(`${karma} ${label}`);
-  }
-
-  // Handle extended scores (reactions) - same logic as FullscreenPlayer.tsx
-  if (extendedScore) {
-    if (isLessWrong) {
-      // LessWrong: Only show 'agreement' score (ignore internal fields like approvalVoteCount)
-      if (typeof extendedScore.agreement === 'number') {
-        parts.push(`${extendedScore.agreement} agreement`);
-      }
-    } else {
-      // EA Forum (and others): Show ALL reactions
-      for (const [reaction, count] of Object.entries(extendedScore)) {
-        if (count > 0 && reaction !== 'baseScore') {
-          parts.push(`${count} ${reaction}`);
-        }
-      }
-    }
-  }
-  return parts.join(', ');
-}
-
 // RESTORED: JSDOM-based cleaning from openai-tts-1.ts
 // This fixes the "Empty Comments" issue caused by the weak Regex
-function htmlToNarrationText(html: string): string {
+function htmlToNarrationText(html: string, language: SpokenLanguage = 'en'): string {
+  const say = PHRASES[language];
   try {
     const dom = new JSDOM(html);
     const doc = dom.window.document;
@@ -420,13 +368,13 @@ function htmlToNarrationText(html: string): string {
       let replacement: string;
       if (anchorIsUrl) {
         // Anchor text IS a URL: just say "link to domain.com"
-        replacement = `link to ${domain || 'a website'}`;
+        replacement = say.linkTo(domain || say.aWebsite);
       } else if (anchorText && domain && domain !== 'example.com') {
-        replacement = `${anchorText}, link to ${domain}`;
+        replacement = `${anchorText}, ${say.linkTo(domain)}`;
       } else if (anchorText) {
         replacement = anchorText;
       } else {
-        replacement = domain ? `link to ${domain}` : 'a link is shown here';
+        replacement = domain ? say.linkTo(domain) : say.linkShownHere;
       }
 
       const textNode = doc.createTextNode(replacement);
@@ -461,12 +409,12 @@ function htmlToNarrationText(html: string): string {
     let text = doc.body.textContent || '';
 
     // Replace LLM block markers with spoken attribution
-    text = text.replace(/<<<LLMBLOCK:(.*?)>>>/g, (_match, modelName) => `The following was written by ${modelName}:`);
-    text = text.replace(/<<<ENDLLMBLOCK>>>/g, 'End of AI-generated section.');
+    text = text.replace(/<<<LLMBLOCK:(.*?)>>>/g, (_match, modelName) => say.aiStart(modelName));
+    text = text.replace(/<<<ENDLLMBLOCK>>>/g, say.aiEnd);
 
     // Replace quote markers with spoken announcements
-    text = text.replace(/<<<QUOTE>>>/g, 'Start of a quote:');
-    text = text.replace(/<<<ENDQUOTE>>>/g, 'End of the quote.');
+    text = text.replace(/<<<QUOTE>>>/g, say.quoteStart);
+    text = text.replace(/<<<ENDQUOTE>>>/g, say.quoteEnd);
 
     // Remove emojis (for narration only - they don't render well in TTS)
     text = text.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '');
@@ -477,9 +425,9 @@ function htmlToNarrationText(html: string): string {
       try {
         const parsed = new URL(url);
         const domain = parsed.hostname.replace(/^www\./, '');
-        return `link to ${domain}`;
+        return say.linkTo(domain);
       } catch {
-        return 'a link';
+        return say.aLink;
       }
     });
 
@@ -499,7 +447,7 @@ function htmlToNarrationText(html: string): string {
  * Replace images with narration text BEFORE scriptwriting
  * Uses contentUrl to resolve relative paths and fuzzy matching for robustness
  */
-function injectImageNarrations(html: string, imageDescriptions: { [url: string]: string }, contentUrl?: string): string {
+function injectImageNarrations(html: string, imageDescriptions: { [url: string]: string }, contentUrl?: string, language: SpokenLanguage = 'en'): string {
   try {
     const dom = new JSDOM(html);
     const doc = dom.window.document;
@@ -558,7 +506,7 @@ function injectImageNarrations(html: string, imageDescriptions: { [url: string]:
       let replacementNode;
       if (description) {
           replacementNode = doc.createElement('p');
-          replacementNode.textContent = imageNarration(description);
+          replacementNode.textContent = imageNarration(description, language);
       } else {
           // If no description and no alt text, remove the image entirely
           // to prevent "An image is shown here" spam for decorative icons.
@@ -575,34 +523,35 @@ function injectImageNarrations(html: string, imageDescriptions: { [url: string]:
   }
 }
 
-function formatCommentsForNarration(comments: Comment[], isReply: boolean = false, replyTo?: string, isLessWrong: boolean = false, isSubstack: boolean = false): string {
+function formatCommentsForNarration(comments: Comment[], isReply: boolean = false, replyTo?: string, isLessWrong: boolean = false, isSubstack: boolean = false, language: SpokenLanguage = 'en'): string {
+  const say = PHRASES[language];
   let narration = '';
 
   for (const comment of comments) {
-    const reactions = formatReactionsForNarration(comment.karma, comment.extendedScore, isLessWrong, isSubstack);
-    const date = comment.date ? formatDateForNarration(comment.date) : '';
+    const reactions = spokenReactions(comment.karma, comment.extendedScore, isLessWrong, isSubstack, language);
+    const date = comment.date ? spokenDate(comment.date, language) : '';
 
     let commentIntro = '';
     // Fix: Handle potential missing username (though Fetcher usually handles this)
     // Strip emojis from username for narration (e.g. EA Forum authors with 🔸)
-    const username = (comment.username || 'Anonymous').replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '').trim();
+    const username = (comment.username || say.anonymous).replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '').trim();
 
     if (isReply && replyTo) {
-      commentIntro = `A reply to ${replyTo} by ${username}`;
+      commentIntro = say.replyTo(replyTo, username);
     } else {
       commentIntro = `${username}`;
     }
 
     if (date) {
-      commentIntro += ` on ${date}`;
+      commentIntro += say.onDate(date);
     }
 
     if (reactions) {
-      commentIntro += ` with ${reactions}`;
+      commentIntro += say.withVotes(reactions);
     }
 
     // Convert HTML content to plain text using JSDOM
-    const commentText = htmlToNarrationText(comment.content);
+    const commentText = htmlToNarrationText(comment.content, language);
 
     // Only add if there is actual text to read
     if (commentText) {
@@ -610,7 +559,7 @@ function formatCommentsForNarration(comments: Comment[], isReply: boolean = fals
     }
 
     if (comment.replies && comment.replies.length > 0) {
-      narration += formatCommentsForNarration(comment.replies, true, username, isLessWrong, isSubstack);
+      narration += formatCommentsForNarration(comment.replies, true, username, isLessWrong, isSubstack, language);
     }
   }
 
@@ -770,27 +719,28 @@ export async function scriptHtmlOnce(
   extraParams: Record<string, any>,
   systemPrompt: string,
   part?: string,
+  language: SpokenLanguage = 'en',
   budget = { calls: MAX_SCRIPT_CALLS }
 ): Promise<string> {
   const partLabel = part ? ` (${part.toLowerCase()})` : '';
   const TRIES = 2;
   for (let attempt = 1; ; attempt++) {
     budget.calls--;
-    const { reply, scriptBody } = await requestScript(userId, html, openai, modelId, extraParams, systemPrompt, partLabel, part);
+    const { reply, scriptBody } = await requestScript(userId, html, openai, modelId, extraParams, systemPrompt, partLabel, language, part);
     const problem = notAScriptReason(reply, html);
     if (!problem) return scriptBody;
 
     if (reply.finishReason === 'content_filter') {
       const halves = budget.calls > 0 ? splitInHalves(html) : null;
       if (!halves) {
-        const asItIs = htmlToNarrationText(html);
+        const asItIs = htmlToNarrationText(html, language);
         console.warn(`[TTS] ${modelId} was stopped by its provider's filter, so ${asItIs.length} characters are read as they are: "${asItIs.slice(0, 200)}"`);
         return asItIs;
       }
       console.warn(`[TTS] ${modelId} was stopped by its provider's filter${partLabel}, cutting ${html.length} characters of HTML in two`);
       const scripts: string[] = [];
       for (const half of halves) {
-        scripts.push(await scriptHtmlOnce(userId, half, openai, modelId, extraParams, systemPrompt, 'ONE PART', budget));
+        scripts.push(await scriptHtmlOnce(userId, half, openai, modelId, extraParams, systemPrompt, 'ONE PART', language, budget));
       }
       return scripts.join('\n\n');
     }
@@ -816,13 +766,17 @@ async function requestScript(
   extraParams: Record<string, any>,
   systemPrompt: string,
   partLabel: string,
+  language: SpokenLanguage,
   part?: string
 ): Promise<{ reply: ScriptReply; scriptBody: string }> {
   const partAddendum = part
     ? `\n\nIMPORTANT: You are converting ${part} of one long article. The converted parts will be concatenated in order. Convert ONLY the text provided below, completely and in order. Do not add any introduction, recap, transition into or out of the part, or closing remarks. Start directly with the converted content.`
     : '';
 
-  const inputImageCount = (html.match(/An image is displayed showing.*?\./gs) || []).length;
+  // Every image block opens and closes with the same fixed phrases
+  const { imageStart, imageEnd } = PHRASES[language];
+  const imagesIn = (text: string, end: string) => text.split(imageStart).slice(1).filter(t => t.includes(end)).length;
+  const inputImageCount = imagesIn(html, '.');
   console.log(`[TTS] Input HTML${partLabel} contains ${inputImageCount} image narration(s)`);
 
   const response = await openai.chat.completions.create({
@@ -846,7 +800,7 @@ async function requestScript(
   if (reply.finishReason === 'content_filter') return { reply, scriptBody };
 
   // Validation and Retry
-  const outputImageCount = (scriptBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
+  const outputImageCount = imagesIn(scriptBody, imageEnd);
   console.log(`[TTS] Scriptwriter output${partLabel} contains ${outputImageCount} image narration(s)`);
 
   // Detect if images were dropped
@@ -859,7 +813,7 @@ async function requestScript(
     // Retry with even more explicit instruction
     console.warn('[TTS] 🔄 Retrying with explicit instruction...');
 
-    const retryAddendum = await resolveCustomPrompt(userId, 'prompt_narration_script_retry', NARRATION_SCRIPT_RETRY_DEFAULT, { inputImageCount });
+    const retryAddendum = await resolveCustomPrompt(userId, 'prompt_narration_script_retry', NARRATION_SCRIPT_RETRY_DEFAULT, { inputImageCount }) + narrationLanguageRules(language);
 
     const retryResponse = await openai.chat.completions.create({
       model: modelId,
@@ -874,7 +828,7 @@ async function requestScript(
     const retryReply = scriptReplyOf(retryResponse);
     const retryBody = retryReply.text;
     console.log(`[TTS] Scriptwriter image retry reply${partLabel}: ${retryBody.length} chars, finish_reason=${retryReply.finishReason ?? '-'}`);
-    const retryImageCount = (retryBody.match(/An image is displayed showing.*?End of the image description\./gs) || []).length;
+    const retryImageCount = imagesIn(retryBody, imageEnd);
 
     if (retryImageCount > outputImageCount) {
       console.log(`[TTS] ✅ Retry succeeded: ${retryImageCount} image(s) preserved`);
@@ -927,18 +881,18 @@ export function scriptInputBody(htmlContent: string): HTMLElement {
   return doc.body;
 }
 
-async function scriptArticleForListening(userId: number, htmlContent: string, openai: any, modelId: string, extraParams: Record<string, any> = {}): Promise<string> {
+async function scriptArticleForListening(userId: number, htmlContent: string, openai: any, modelId: string, extraParams: Record<string, any> = {}, language: SpokenLanguage = 'en'): Promise<string> {
   try {
     const body = scriptInputBody(htmlContent);
     const cleanHtml = body.innerHTML || htmlContent;
 
     console.log('[TTS] ===== IMAGE NARRATION PIPELINE START =====');
     console.log(`[TTS] Scriptwriting with model: ${modelId}`);
-    const systemPrompt = await resolveCustomPrompt(userId, 'prompt_narration_script', NARRATION_SCRIPT_DEFAULT);
+    const systemPrompt = await resolveCustomPrompt(userId, 'prompt_narration_script', NARRATION_SCRIPT_DEFAULT) + narrationLanguageRules(language);
 
     let scriptBody: string;
     if (cleanHtml.length <= SCRIPT_CHUNK_THRESHOLD_CHARS) {
-      scriptBody = await scriptHtmlOnce(userId, cleanHtml, openai, modelId, extraParams, systemPrompt);
+      scriptBody = await scriptHtmlOnce(userId, cleanHtml, openai, modelId, extraParams, systemPrompt, undefined, language);
     } else {
       // Extremely long article: the whole script cannot fit in one model reply
       // (output ceilings are far below input ceilings), so script it in
@@ -948,7 +902,7 @@ async function scriptArticleForListening(userId: number, htmlContent: string, op
       console.log(`[TTS] Article is very long (${cleanHtml.length} chars), scripting in ${pieces.length} chunks`);
       const parts: string[] = [];
       for (let i = 0; i < pieces.length; i++) {
-        parts.push(await scriptHtmlOnce(userId, pieces[i], openai, modelId, extraParams, systemPrompt, `PART ${i + 1} of ${pieces.length}`));
+        parts.push(await scriptHtmlOnce(userId, pieces[i], openai, modelId, extraParams, systemPrompt, `PART ${i + 1} of ${pieces.length}`, language));
       }
       scriptBody = parts.join('\n\n');
     }
@@ -990,9 +944,59 @@ function isProviderBusy(error: any): boolean {
   for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
     if (e.status === 429 || e.status === 503) return true;
     if (e.code === 'UND_ERR_BODY_TIMEOUT' || e.code === 'UND_ERR_HEADERS_TIMEOUT') return true;
-    if (e.name === 'APIConnectionTimeoutError') return true;
+    if (e.name === 'APIConnectionTimeoutError' || e.name === 'TimeoutError') return true;
   }
   return false;
+}
+
+// What turns one piece of text into an audio file, and whose voice it is
+interface Speaker {
+  provider: string;
+  name: string;
+  speak: (text: string) => Promise<Buffer>;
+}
+
+async function kokoroSpeaker(userId: number, voice?: string): Promise<Speaker> {
+  const userSettings = await getTTSOptionsForUser(userId);
+  let targetModel = userSettings.model;
+  let targetVoice = voice || userSettings.voice;
+
+  // Voice variety: if the user selected multiple voices, pick one at random for this
+  // generation (can span TTS models, the picked model also overrides the client routing).
+  // Skipped when an explicit voice was requested.
+  if (!voice) {
+    const picked = await pickRandomTTSVoice(userId);
+    if (picked) {
+      targetModel = picked.model;
+      targetVoice = picked.voice;
+      console.log(`[TTS] Voice variety: picked '${picked.voice}' (${picked.model})`);
+    }
+  }
+
+  const tts = await getTTSClientForUser(userId, targetModel);
+  if (!tts) {
+    throw new Error('Audio needs a DeepInfra or OpenRouter API key for the Kokoro voices. Please add one in Settings.');
+  }
+  return {
+    provider: ttsProviderName(tts.client.baseURL),
+    name: `${tts.model} ${targetVoice}`,
+    speak: async (input) => {
+      // The router may rewrite the model id ('hexgrad/kokoro-82m' via OpenRouter)
+      const response = await tts.client.audio.speech.create({
+        model: tts.model,
+        voice: targetVoice as any,
+        input,
+        response_format: 'mp3',
+      });
+      return Buffer.from(await response.arrayBuffer());
+    },
+  };
+}
+
+async function googleSpeaker(userId: number, language: SpokenLanguage): Promise<Speaker> {
+  const voice = await googleVoiceFor(userId, language);
+  if (!voice) throw new Error('This audio needs a Google Cloud API key. Please add one in Settings.');
+  return { provider: 'Google', ...voice };
 }
 
 export async function generateArticleAudio(
@@ -1003,40 +1007,22 @@ export async function generateArticleAudio(
     instructions?: string;
     contentId?: number;
     maxAttempts?: number;
+    language?: SpokenLanguage; // Dutch and French go to a Google voice (spokenLanguageFor)
   } = {}
 ): Promise<{ buffer: Buffer; chunks: number; chunkMetadata: ChunkMetadata[] }> {
   const maxAttempts = options.maxAttempts ?? PROCESSING_CONFIG.retry.maxAttempts;
+  const language = options.language ?? 'en';
   let provider: string | null = null;
   try {
-    const userSettings = await getTTSOptionsForUser(userId);
-    let targetModel = userSettings.model;
-    let targetVoice = options.voice || userSettings.voice;
+    const speaker = language === 'en' ? await kokoroSpeaker(userId, options.voice) : await googleSpeaker(userId, language);
+    provider = speaker.provider;
 
-    // Voice variety: if the user selected multiple voices, pick one at random for this
-    // generation (can span TTS models, the picked model also overrides the client routing).
-    // Skipped when an explicit voice was requested.
-    if (!options.voice) {
-      const picked = await pickRandomTTSVoice(userId);
-      if (picked) {
-        targetModel = picked.model;
-        targetVoice = picked.voice;
-        console.log(`[TTS] Voice variety: picked '${picked.voice}' (${picked.model})`);
-      }
+    let textChunks = splitTextIntoChunks(articleText, PROCESSING_CONFIG.tts.chunkSize);
+    // Google counts bytes, and a letter of another alphabet has up to 3 of them
+    if (language !== 'en') {
+      textChunks = textChunks.flatMap(t => Buffer.byteLength(t) > GOOGLE_MAX_BYTES ? splitTextIntoChunks(t, Math.floor(GOOGLE_MAX_BYTES / 3)) : [t]);
     }
-
-    const tts = await getTTSClientForUser(userId, targetModel);
-
-    if (!tts) {
-      throw new Error('Audio needs a DeepInfra or OpenRouter API key for the Kokoro voices. Please add one in Settings.');
-    }
-    const openai = tts.client;
-    provider = ttsProviderName(openai.baseURL);
-    // The router may rewrite the model id ('hexgrad/kokoro-82m' via OpenRouter). Use it for
-    // the API calls below.
-    targetModel = tts.model;
-
-    const textChunks = splitTextIntoChunks(articleText, PROCESSING_CONFIG.tts.chunkSize);
-    console.log(`Generating TTS audio using model '${targetModel}' for ${textChunks.length} chunk(s)...`);
+    console.log(`Generating TTS audio using '${speaker.name}' (${speaker.provider}) for ${textChunks.length} chunk(s)...`);
 
     const allWords = articleText.split(/\s+/);
     const tempDir = getTempDir();
@@ -1054,14 +1040,7 @@ export async function generateArticleAudio(
         const tempFile = path.join(tempDir, `single_${Date.now()}.mp3`);
         const normalizedFile = path.join(tempDir, `normalized_${Date.now()}.mp3`);
         try {
-          const response = await openai.audio.speech.create({
-            model: targetModel,
-            voice: targetVoice as any,
-            input: textChunks[0],
-            response_format: 'mp3',
-          });
-
-          const buffer = Buffer.from(await response.arrayBuffer());
+          const buffer = await speaker.speak(textChunks[0]);
 
           // UPDATED: Validate buffer size (min 1KB) to catch empty responses
           if (buffer.length < 1024) throw new Error('Response buffer too small');
@@ -1154,15 +1133,8 @@ export async function generateArticleAudio(
 
         while (retries > 0 && !success) {
           try {
-            const response = await openai.audio.speech.create({
-              model: targetModel,
-              voice: targetVoice as any,
-              input: textChunks[i],
-              response_format: 'mp3',
-            });
+            const buffer = await speaker.speak(textChunks[i]);
 
-            const buffer = Buffer.from(await response.arrayBuffer());
-            
             // UPDATED: Size validation to catch network stream truncation
             if (buffer.length < 1024) throw new Error('Response buffer too small');
 
@@ -1302,7 +1274,14 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
     let sourceContent = content.html_content || content.content || '';
     if (!sourceContent) throw new Error('No content to convert to audio');
 
+    const language = await spokenLanguageFor(content.user_id, sourceContent);
+    if (language !== 'en') console.log(`[TTS] The text of content ${contentId} is in '${language}', so a Google voice speaks it`);
+
     let imageAltTextData = content.image_alt_text_data;
+    // Descriptions in another language than the audio are written again. Audio made before the
+    // user had a Google key has English ones.
+    const oldDescriptions = Object.values(imageAltTextData?.descriptions || {}).join(' ');
+    const redoImages = regenerate || (language !== 'en' && oldDescriptions !== '' && languageOf(oldDescriptions) !== language);
 
     // Step 1: Process images (0-20% progress)
     const imageAltTextEnabled = await getUserSetting(content.user_id, 'image_alt_text_enabled');
@@ -1311,7 +1290,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
       try {
         console.log(`[TTS] Processing image descriptions (regenerate: ${regenerate})...`);
 
-        const imageService = new ImageAltTextService(content.user_id);
+        const imageService = new ImageAltTextService(content.user_id, language);
         imageAltTextData = await imageService.smartRegenerate(
           sourceContent,
           imageAltTextData, // existing data or null
@@ -1332,7 +1311,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
             );
             console.log(`[TTS] DB update complete for image ${current}/${total}`);  
           },
-          regenerate // Pass regenerate flag to force full regeneration when true
+          redoImages // true describes every image again, not only the new ones
         );
 
 
@@ -1356,7 +1335,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
     // drop content during English→native language transitions (8+ seconds of missing transcript).
     if (imageAltTextEnabled !== 'false' && imageAltTextData?.descriptions && Object.keys(imageAltTextData.descriptions).length > 0) {
       // PASS content.url as the third argument here:
-      sourceContent = injectImageNarrations(sourceContent, imageAltTextData.descriptions, content.url || undefined);
+      sourceContent = injectImageNarrations(sourceContent, imageAltTextData.descriptions, content.url || undefined, language);
 
       console.log('[TTS] Injected image narrations into HTML for audio script');
       // sourceContent now has "An image is displayed showing..." text instead of <img> tags
@@ -1382,15 +1361,15 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
     }
     if (sourceContent.includes('<')) {
         console.log(`[TTS] Scriptwriter using model: ${chatConfig.model}`);
-        articleBodyScript = await scriptArticleForListening(content.user_id, sourceContent, chatConfig.client, chatConfig.model, chatConfig.extraParams);
+        articleBodyScript = await scriptArticleForListening(content.user_id, sourceContent, chatConfig.client, chatConfig.model, chatConfig.extraParams, language);
     } else {
         // Tagless plain text: nothing HTML-shaped to script, plain extraction is the
         // correct path here, not a degradation.
-        articleBodyScript = htmlToNarrationText(sourceContent);
+        articleBodyScript = htmlToNarrationText(sourceContent, language);
     }
 
     // Log whether image narrations survived the scriptwriter
-    const imageNarrationCount = (articleBodyScript.match(/An image is displayed showing/g) || []).length;
+    const imageNarrationCount = articleBodyScript.split(PHRASES[language].imageStart).length - 1;
     if (imageAltTextData?.descriptions && Object.keys(imageAltTextData.descriptions).length > 0) {
       console.log(`[TTS] Script contains ${imageNarrationCount} image narration(s) (expected ${Object.keys(imageAltTextData.descriptions).length})`);
     }
@@ -1398,7 +1377,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
     await query('UPDATE content_items SET generation_progress = $1 WHERE id = $2', [30, contentId]);
 
     // Shared with the summary audio's header, see buildNarrationIntro above.
-    let fullScript = buildNarrationIntro(content, 'full');
+    let fullScript = buildNarrationIntro(content, 'full', language);
 
     fullScript += articleBodyScript;
 
@@ -1418,7 +1397,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
               // The same rule the automatic audio's length cap counts comments by
               if (await settingsNarrateComments(content)) {
                 console.log(`[TTS] Formatting ${comments.length} top-level comments (${totalCount} total with replies) for narration`);
-                fullScript += `\n\nNow, let's move on to the comments section, where thoughts are shared in ${totalCount} ${totalCount === 1 ? 'comment' : 'comments'}.\n\n` + formatCommentsForNarration(comments, false, undefined, isLessWrong, isSubstack);
+                fullScript += `\n\n${PHRASES[language].comments(totalCount)}\n\n` + formatCommentsForNarration(comments, false, undefined, isLessWrong, isSubstack, language);
                 commentsInAudio = true;
               } else {
                 console.log(`[TTS] Skipping comment narration (${totalCount} comments): disabled by user setting`);
@@ -1438,6 +1417,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
 
     const { buffer: audioBuffer, chunks, chunkMetadata } = await generateArticleAudio(fullScript, content.user_id, {
       contentId: contentId,
+      language,
     });
 
     // Audio synthesized: record what this audio actually contains (see migration 025).
@@ -1509,7 +1489,7 @@ export async function generateAudioForContent(contentId: number, regenerate: boo
       ['transcribing', 95, contentId]
     );
 
-    const readAlong = transcribeWithTimestamps(audioBuffer, content.user_id)
+    const readAlong = transcribeWithTimestamps(audioBuffer, content.user_id, undefined, language === 'en' ? undefined : language)
       .then(async (transcriptResult) => {
           // Fix Whisper dropping the title: if the first word starts after 3s,
           // Whisper likely "consumed" the title (because the prompt matches the

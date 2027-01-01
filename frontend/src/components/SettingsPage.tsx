@@ -245,6 +245,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
     gemini_api_key: '',
     // YouTube Data API: a video's description, date, length, counts and comments (backend services/youtube.ts)
     youtube_api_key: '',
+    // Google Cloud Text-to-Speech: the voice for Dutch and French texts (backend services/google-tts.ts)
+    google_tts_api_key: '',
     image_alt_text_enabled: 'true',
     image_alt_text_provider: 'gemini',
     image_alt_text_model: '',
@@ -379,6 +381,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
 
         gemini_api_key: loaded.gemini_api_key === '••••••••' ? '' : (loaded.gemini_api_key || ''),
         youtube_api_key: loaded.youtube_api_key === '••••••••' ? '' : (loaded.youtube_api_key || ''),
+        google_tts_api_key: loaded.google_tts_api_key === '••••••••' ? '' : (loaded.google_tts_api_key || ''),
         image_alt_text_enabled: loaded.image_alt_text_enabled !== undefined && loaded.image_alt_text_enabled !== null ? loaded.image_alt_text_enabled : 'true',
         image_alt_text_provider: loaded.image_alt_text_provider || defaultImageProvider,
         image_alt_text_model: loaded.image_alt_text_model || '',
@@ -1865,6 +1868,34 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               )}
             </div>
             <small className="settings-hint">Video descriptions, dates, lengths, views, comment counts and comments.</small>
+          </div>
+
+          <div className="form-group">
+            <label>
+              <Key size={16} /> Google Cloud API Key
+              {isSecretSet('google_tts_api_key')
+                ? <span className="secret-set">(configured)</span>
+                : <a href="https://console.cloud.google.com/apis/library/texttospeech.googleapis.com" target="_blank" rel="noopener noreferrer" className="get-key-link">(get a key)</a>}
+            </label>
+            <div className="input-row">
+              <div className="input-with-toggle">
+                <input
+                  type={showSecrets['google_tts_api_key'] ? 'text' : 'password'}
+                  value={formData.google_tts_api_key}
+                  onChange={(e) => handleChange('google_tts_api_key', e.target.value)}
+                  placeholder={isSecretSet('google_tts_api_key') ? '••••••••' : 'Cloud Text-to-Speech API key...'}
+                />
+                <button type="button" onClick={() => toggleShowSecret('google_tts_api_key')} className="toggle-visibility">
+                  {showSecrets['google_tts_api_key'] ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+              {isSecretSet('google_tts_api_key') && (
+                <button type="button" onClick={() => removeApiKey('google_tts_api_key', 'Google Cloud API key')} className="key-remove-button" title="Remove this key">
+                  <Trash2 size={16} />
+                </button>
+              )}
+            </div>
+            <small className="settings-hint">Dutch and French TTS.</small>
           </div>
         </section>
 

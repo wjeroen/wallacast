@@ -24,7 +24,7 @@ Taken with the mock backend (see [Previewing the UI without a database](#preview
 
 ## Core Concept
 
-- **Articles → Audio**: Add article URLs, they're extracted and converted to speech via TTS
+- **Articles → Audio**: Add article URLs, they're extracted and converted to speech via TTS. With a Google Cloud key, Dutch and French texts get a voice of their own
 - **File Upload → Audio**: Upload `.html`/`.htm` or Markdown (`.md`, `.txt`) files directly, treated exactly like articles
 - **Texts → Audio**: Paste Markdown, plain text, or HTML, converted to audio with read-along alignment
 - **Editable**: Articles and texts can be edited in a built-in Markdown editor (round-trips with Obsidian); every edit/refetch/restore is snapshotted to version history
@@ -56,7 +56,7 @@ Taken with the mock backend (see [Previewing the UI without a database](#preview
 | Frontend | React, Vite, TypeScript (PWA enabled) |
 | Database | PostgreSQL |
 | Authentication | JWT (access + refresh tokens), bcrypt password hashing |
-| TTS | Kokoro via DeepInfra or OpenRouter (per-user API keys) |
+| TTS | Kokoro via DeepInfra or OpenRouter, Google Chirp 3 HD for Dutch and French (per-user API keys) |
 | Transcription | Whisper or Nemotron 3.5 Transcribe via DeepInfra (per-user API key). Nemotron also labels the speakers in the Transcript tab |
 | Narration / alignment / summary LLMs | Per-feature provider + model choice (OpenAI, DeepInfra, OpenRouter, Anthropic, Gemini) |
 | Image descriptions | Gemini, DeepInfra, OpenAI, or OpenRouter vision (optional, per-user key) |
