@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { Fragment, useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Play,
   Pause,
@@ -56,6 +56,7 @@ import {
   NotebookPen,
   Podcast,
   FileText,
+  Bookmark,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { pageZoom } from '../desktop-fit';
@@ -70,13 +71,19 @@ import { TagEditor } from './TagEditor';
 import { GenerationStatus } from './GenerationStatus';
 import { collectTagCounts } from '../tags';
 import { loadCopyContentOptions } from '../copy-settings';
+import { alignmentBlocks, elementHtmlWithMarks, markedKeys } from '../marking';
+import { cleanRanges, isBlockMarked, markableBlocks, markedWordFlags, rangeIndexAt, refsOf, type BlockRef } from '../highlights';
+import { speakerTurns } from '../transcript-speakers';
 import { Tag as TagIcon, Plus as PlusIcon } from 'lucide-react';
-import type { ContentItem, ContentVersion, Comment } from '../types';
+import type { BookmarkTarget, ContentItem, ContentVersion, Comment } from '../types';
 
 interface TranscriptWord {
   word: string;
   start: number;
   end: number;
+  /** Set by a model that labels speakers, see transcript-speakers.ts */
+  speaker?: number;
+  part?: number;
 }
 
 interface LLMAlignmentElement {
@@ -137,6 +144,12 @@ interface FullscreenPlayerProps {
   onMinimize: () => void;
   onClose: () => void;
   onTranscriptWordClick: (wordIndex: number) => void;
+  // The timeline's bookmark button (marking.ts): null when the item cannot have marks, else
+  // whether the part playing now is marked and whether it can be (not the title, a comment)
+  markButton?: { marked: boolean; enabled: boolean } | null;
+  onToggleMark?: () => void;
+  // A double tap on a paragraph in the Content tab marks or unmarks it
+  onSetBlockMarks?: (refs: BlockRef[], marked: boolean) => void;
   onRefetch?: () => void;
   onGenerateAudio?: (regenerate: boolean) => void;
   onRemoveAudio?: () => void;
@@ -157,6 +170,10 @@ interface FullscreenPlayerProps {
   hasPrevTrack?: boolean;
   onPlayQueueItem?: (item: ContentItem) => void;
   initialTab?: string;
+  /** A bookmark tapped in the library's Bookmarks filter: open the tab that shows it with it
+   *  in view, once. onOpenedAtBookmark reports that it happened. */
+  openAtBookmark?: BookmarkTarget | null;
+  onOpenedAtBookmark?: () => void;
 }
 
 type TabType = 'content' | 'description' | 'read-along' | 'summary' | 'history' | 'queue';
@@ -175,9 +192,16 @@ const TAB_LABELS: Record<TabType, string> = {
   'queue': 'Queue',
 };
 
-// Summary-tab auto-scroll: fraction of the remaining distance covered per frame.
+// Summary-tab auto-scroll: fraction of the remaining distance covered per 1/60 second.
 // See the movement loop for why this value and not a faster one.
 const SUMMARY_SCROLL_EASING = 0.08;
+
+// The same fraction for the way back to the audio after a scroll by hand.
+const SUMMARY_RETURN_EASING = 0.15;
+
+// Summary-tab auto-scroll: how long the page must be still after a scroll with the wheel, the
+// keyboard, or the scrollbar before it goes back to the audio. A finger says itself when it lets go.
+const SUMMARY_SCROLL_REST_MS = 200;
 
 const TAB_ICONS: Record<TabType, LucideIcon> = {
   'content': AlignLeft,
@@ -531,6 +555,9 @@ export function FullscreenPlayer({
   onMinimize,
   onClose,
   onTranscriptWordClick,
+  markButton = null,
+  onToggleMark,
+  onSetBlockMarks,
   onRefetch,
   onGenerateAudio,
   onRemoveAudio,
@@ -549,6 +576,8 @@ export function FullscreenPlayer({
   hasPrevTrack = false,
   onPlayQueueItem,
   initialTab,
+  openAtBookmark,
+  onOpenedAtBookmark,
 }: FullscreenPlayerProps) {
   // Queue state for the Queue tab + autoplay toggle
   const manualItems = useQueueStore(s => s.manualItems);
@@ -911,11 +940,20 @@ export function FullscreenPlayer({
     };
   }, [isLLMAlignment, parsedAlignment]);
 
+  // Highlights: the Transcript tab shows copies of the article's blocks, so their marks come
+  // from the article's own text (html_content), matched by each block's text (highlights.ts)
+  const articleMarkKeys = useMemo(() => markedKeys(content.html_content), [content.html_content]);
+  const elementBlockRefs = useMemo(
+    () => (isLLMAlignment ? alignmentBlocks(content.content_alignment)?.refs ?? null : null),
+    [isLLMAlignment, content.content_alignment]
+  );
+
   const readAlongBodyTree = useMemo(() => {
     if (!readAlongParts) return null;
     const { bodyElements, indexByEl } = readAlongParts;
     return bodyElements.map((el) => {
       const globalIndex = indexByEl.get(el)!;
+      const html = sanitizedElementHtml.get(el) ?? '';
       return (
         <div
           key={`body-${globalIndex}`}
@@ -936,11 +974,11 @@ export function FullscreenPlayer({
             onSeekRef.current(el.startTime);
           }}
         >
-          <div dangerouslySetInnerHTML={{ __html: sanitizedElementHtml.get(el) ?? '' }} />
+          <div dangerouslySetInnerHTML={{ __html: elementHtmlWithMarks(html, elementBlockRefs?.[globalIndex] ?? null, articleMarkKeys) }} />
         </div>
       );
     });
-  }, [readAlongParts, sanitizedElementHtml]);
+  }, [readAlongParts, sanitizedElementHtml, elementBlockRefs, articleMarkKeys]);
 
   const readAlongCommentsTree = useMemo(() => {
     if (!readAlongParts || readAlongParts.commentElements.length === 0) return null;
@@ -1070,22 +1108,57 @@ export function FullscreenPlayer({
   const transcriptTree = useMemo(() => {
     if (!transcriptDisplayWords || transcriptDisplayWords.length === 0) return null;
     // One delegated click handler instead of 18k closures
-    const handleWordClick = (e: React.MouseEvent<HTMLParagraphElement>) => {
+    const handleWordClick = (e: React.MouseEvent<HTMLElement>) => {
       const span = (e.target as HTMLElement).closest('span.transcript-word');
       if (!span) return;
       const index = Number(span.id.slice('word-'.length));
+      holdAutoScrollRef.current = false;
       if (Number.isFinite(index)) onTranscriptWordClickRef.current(index);
     };
+    const wordSpan = (index: number) => (
+      <span key={index} id={`word-${index}`} className="transcript-word">
+        {transcriptDisplayWords[index]}{' '}
+      </span>
+    );
+    // A transcript with speakers: one paragraph per turn, opened by a "Speaker 1" line.
+    // The word spans keep their indices, so the read state, marks and clicks work the same.
+    const turns = transcriptWords.length === transcriptDisplayWords.length ? speakerTurns(transcriptWords) : null;
+    if (turns) {
+      return (
+        <div className="read-along-text" onClick={handleWordClick}>
+          {turns.map((turn) => (
+            <Fragment key={turn.from}>
+              {turn.newPart && <p className="transcript-part-note">Speaker numbers start over from here, may not match previous numbers.</p>}
+              <p className="transcript-turn">
+                <span className="transcript-speaker">Speaker {turn.speaker}</span>
+                {Array.from({ length: turn.to - turn.from }, (_, k) => wordSpan(turn.from + k))}
+              </p>
+            </Fragment>
+          ))}
+        </div>
+      );
+    }
     return (
       <p className="read-along-text" onClick={handleWordClick}>
-        {transcriptDisplayWords.map((word, index) => (
-          <span key={index} id={`word-${index}`} className="transcript-word">
-            {word}{' '}
-          </span>
-        ))}
+        {transcriptDisplayWords.map((_, index) => wordSpan(index))}
       </p>
     );
-  }, [transcriptDisplayWords]);
+  }, [transcriptDisplayWords, transcriptWords]);
+
+  // Marked stretches of the transcript (highlights.ts), painted like the read state below so
+  // React never rebuilds the word spans for them. Repainted in full when the marks change or
+  // the spans are new (tab switch, item change).
+  const wordMarkFlags = useMemo(
+    () => markedWordFlags(transcriptWords, cleanRanges(content.highlights)),
+    [transcriptWords, content.highlights]
+  );
+  useEffect(() => {
+    if (activeTab !== 'read-along' || !transcriptTree) return;
+    document.querySelectorAll('span.transcript-word.marked').forEach((el) => el.classList.remove('marked'));
+    wordMarkFlags.forEach((marked, i) => {
+      if (marked) document.getElementById(`word-${i}`)?.classList.add('marked');
+    });
+  }, [wordMarkFlags, activeTab, transcriptTree]);
 
   // Paint the read state imperatively. Runs after every render; when the active
   // word hasn't moved it does a single probe and no DOM writes. Fresh spans
@@ -1219,8 +1292,42 @@ export function FullscreenPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content.id, playingVariant, isPlaying]);
 
+  // A tap on a bookmark in the library opens the tab that shows it, with it in the middle:
+  // an article's or text's Content tab, a podcast's or video's transcript. It wins over the
+  // tab effects above, so it stays below them. The scroll waits for the new tab to be drawn and
+  // for the other landing scrolls (100 ms). Auto-scroll would then move the transcript to the
+  // word that plays, so it holds until you press Play, tap a word or the tab, or open
+  // something else.
+  const holdAutoScrollRef = useRef(false);
+  const bookmarkHere = openAtBookmark?.id === content.id ? openAtBookmark : null;
+  useEffect(() => { holdAutoScrollRef.current = false; }, [content.id, isPlaying, autoScroll]);
+  useEffect(() => {
+    if (!bookmarkHere) return;
+    const inTranscript = bookmarkHere.at !== undefined;
+    holdAutoScrollRef.current = inTranscript;
+    setActiveTab(inTranscript ? 'read-along' : 'content');
+    const timer = setTimeout(() => {
+      let target: Element | null | undefined;
+      if (inTranscript) {
+        const mark = [{ from: bookmarkHere.at!, to: Infinity }];
+        target = document.getElementById(`word-${transcriptWords.findIndex((w) => rangeIndexAt(mark, Number(w.start)) === 0)}`);
+      } else {
+        // Compared without spaces: a line break is a space in the library and nothing in textContent
+        const squash = (text: string | null) => (text || '').replace(/\s+/g, '');
+        const body = tabContentRef.current?.querySelector('.article-content');
+        const marked = body ? markableBlocks(body).filter(isBlockMarked) : [];
+        target = marked.find((b) => squash(b.textContent) === squash(bookmarkHere.text)) ?? marked[bookmarkHere.index];
+      }
+      target?.scrollIntoView({ block: 'center' });
+      onOpenedAtBookmark?.();
+    }, 150);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookmarkHere]);
+
   // Scroll active element into view, with progressive intra-element scrolling for tall elements
   const scrollToActive = useCallback(() => {
+    if (holdAutoScrollRef.current) return;
     // Legacy word-by-word scroll for podcasts
     if (!isLLMAlignment || activeElementIndex < 0) {
       if (activeWordIndex >= 0) {
@@ -1431,35 +1538,88 @@ export function FullscreenPlayer({
 
   // Movement loop. Each frame closes a fixed fraction of the remaining distance, which
   // turns the target's 4x/s staircase into steady motion without needing to know the
-  // playback rate. At 0.08 the response time is ~200ms, longer than the 250ms between
+  // playback rate. At 0.08 the response time is ~200ms, close to the 250ms between
   // target updates, so consecutive steps blend instead of pulsing; the resulting lag
-  // behind the target is a few pixels. Once converged (audio paused, or parked in an
-  // end dead zone) every frame is a compare and a return. requestAnimationFrame also
-  // stops itself while the app is backgrounded.
+  // behind the target is a few pixels. The fraction follows the time since the last frame,
+  // so the speed is the same at 60 and at 120 frames a second. Once converged (audio paused,
+  // or parked in an end dead zone) every frame is a compare and a return.
+  // requestAnimationFrame also stops itself while the app is backgrounded.
+  //
+  // A scroll by hand wins while it lasts: the loop does not move the page while a finger is
+  // on it. When both move it at the same time, Chrome shows the two places in turn, up to 120
+  // times a second (user's screen recording, 2026-12-28; seen in Chrome 159, not in Chrome 131,
+  // with the same code). The moment the finger lets go, the page goes back to the audio, without
+  // rolling on (user, 2026-12-31). Paused audio leaves the page where the user puts it.
+  const summaryPlayingRef = useRef(isPlaying);
+  useEffect(() => { summaryPlayingRef.current = isPlaying; }, [isPlaying]);
   useEffect(() => {
     if (!summaryAutoScrollOn) return;
     const container = tabContentRef.current;
     if (!container) return;
     summaryScrollPosRef.current = container.scrollTop;
+    let finger = false;
+    let moved = false;
+    let returning = false;
+    let restUntil = 0;
+    const byHand = () => {
+      moved = true;
+      returning = true;
+      restUntil = performance.now() + SUMMARY_SCROLL_REST_MS;
+      summaryScrollPosRef.current = null;
+      if (!summaryPlayingRef.current) summaryTargetRef.current = null;
+    };
+    const onTouchStart = () => { finger = true; moved = false; };
+    const onTouchEnd = (e: TouchEvent) => {
+      finger = e.touches.length > 0;
+      if (finger || !moved || !summaryPlayingRef.current) return;
+      restUntil = 0;
+      // A page that cannot scroll for two frames stops rolling. Not where the scrollbar takes
+      // room, because the text would jump to another width.
+      if (container.offsetWidth > container.clientWidth) return;
+      container.style.overflowY = 'hidden';
+      requestAnimationFrame(() => requestAnimationFrame(() => { container.style.overflowY = ''; }));
+    };
+    // Any position that this loop did not write itself
+    const onScroll = () => {
+      const own = summaryScrollPosRef.current;
+      if (own === null || Math.abs(container.scrollTop - own) > 2) byHand();
+    };
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('touchend', onTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    container.addEventListener('scroll', onScroll, { passive: true });
+
+    let last = performance.now();
     let frame = requestAnimationFrame(function step() {
       frame = requestAnimationFrame(step);
+      const now = performance.now();
+      const frames = Math.min(now - last, 100) / (1000 / 60);
+      last = now;
+      if (finger || now < restUntil) return;
       const target = summaryTargetRef.current;
       if (target === null) return;
       const current = summaryScrollPosRef.current ?? container.scrollTop;
       const delta = target - current;
+      if (Math.abs(delta) < 1) returning = false;
       if (Math.abs(delta) < 0.25) return;
-      const next = current + delta * SUMMARY_SCROLL_EASING;
+      const next = current + delta * (1 - (1 - (returning ? SUMMARY_RETURN_EASING : SUMMARY_SCROLL_EASING)) ** frames);
       summaryScrollPosRef.current = next;
       container.scrollTop = next;
     });
     return () => {
       cancelAnimationFrame(frame);
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('touchend', onTouchEnd);
+      container.removeEventListener('touchcancel', onTouchEnd);
+      container.removeEventListener('scroll', onScroll);
+      container.style.overflowY = '';
       summaryScrollPosRef.current = null;
     };
   }, [summaryAutoScrollOn]);
 
   const handleTabClick = (tab: TabType) => {
     if (tab === 'read-along' && activeTab === 'read-along') {
+      holdAutoScrollRef.current = false;
       scrollToActive();
       return;
     }
@@ -1776,6 +1936,17 @@ export function FullscreenPlayer({
     );
   };
 
+  // A double tap (a double click on a computer) on a paragraph of the Content tab marks it, or
+  // unmarks a marked one. The word a double click selects is let go again.
+  const handleContentDoubleTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onSetBlockMarks || !content.html_content) return;
+    const blocks = markableBlocks(e.currentTarget);
+    const index = blocks.findIndex((b) => b.contains(e.target as Node));
+    if (index < 0) return;
+    window.getSelection()?.removeAllRanges();
+    onSetBlockMarks([refsOf(blocks)[index]], !isBlockMarked(blocks[index]));
+  };
+
   const renderTabContent = () => {
     switch (activeTab) {
       case 'content':
@@ -1877,6 +2048,7 @@ export function FullscreenPlayer({
                 <div
                   className="article-content"
                   onClick={handleAnchorNav}
+                  onDoubleClick={handleContentDoubleTap}
                   dangerouslySetInnerHTML={{ __html: safeArticleBodyHtml }}
                 />
                 {parsedComments.length > 0 && (
@@ -2413,7 +2585,8 @@ export function FullscreenPlayer({
             );
           })()}
           <span className="time">{formatTime(currentTime)}</span>
-          <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
+          {/* minWidth 0: on a narrow phone the bar gets shorter, so the buttons after it fit */}
+          <div style={{ position: 'relative', flex: 1, display: 'flex', minWidth: 0 }}>
             <input
               type="range"
               min="0"
@@ -2441,6 +2614,21 @@ export function FullscreenPlayer({
             )}
           </div>
           <span className="time">{formatTime(duration)}</span>
+          {/* Highlights: marks the part playing now, filled yellow (like the star) while it is
+              marked, and a second tap unmarks it */}
+          {markButton && (
+            <button
+              type="button"
+              className={`timeline-btn mark-btn${markButton.marked ? ' marked' : ''}`}
+              onClick={onToggleMark}
+              disabled={!markButton.enabled}
+              aria-pressed={markButton.marked}
+              title={markButton.marked ? 'Remove bookmark' : 'Bookmark'}
+              aria-label={markButton.marked ? 'Remove bookmark' : 'Bookmark'}
+            >
+              <Bookmark size={16} fill={markButton.marked ? 'currentColor' : 'none'} />
+            </button>
+          )}
           {/* Most room first: full screen, cinema, focus. Focus is always last, so its button
               is in the same place for every item. */}
           {onVideoFullscreen && (

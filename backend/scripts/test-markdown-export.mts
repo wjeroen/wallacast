@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, '..', '..');
 
 // ---- 1. the shared copies are byte-identical to the frontend originals ------------------
-const SHARED_FILES = ['markdown.ts', 'format.ts', 'tags.ts', 'types.ts', 'turndown-plugin-gfm.d.ts'];
+const SHARED_FILES = ['markdown.ts', 'format.ts', 'tags.ts', 'types.ts', 'highlights.ts', 'turndown-plugin-gfm.d.ts'];
 for (const f of SHARED_FILES) {
   const original = readFileSync(path.join(repo, 'frontend', 'src', f), 'utf8').replace(/\r\n/g, '\n');
   const copy = readFileSync(path.join(repo, 'backend', 'src', 'shared', f), 'utf8').replace(/\r\n/g, '\n');
@@ -284,6 +284,26 @@ const FOOTNOTE_SHAPES: Array<[string, string, RegExp[]]> = [
     '<section class="footnotes"><hr><ol><li id="fn-1">Rebuilt body. <a href="#fnref-1" class="footnote-backref">↩</a></li></ol></section>',
     [/^A claim\[\^1\]\.$/m, /^\[\^1\]: Rebuilt body\.$/m],
   ],
+  [
+    // Anthropic: the link back is #footnote-ref-1, and the page prints "01" in front of the note.
+    'anthropic',
+    '<p>A claim.<sup><a href="#footnote-1" id="footnote-ref-1">1</a></sup></p>' +
+    '<p id="footnote-1"><span> <!-- -->01</span>We counted 14 days.<a href="#footnote-ref-1" aria-label="Back to reference 1"></a></p>',
+    [/^A claim\.\[\^1\]$/m, /^\[\^1\]: We counted 14 days\.$/m],
+  ],
+  [
+    // OpenAI: other addresses, and the number a second time inside the list item.
+    'openai',
+    '<p>A claim<sup><span id="citation-top-1"><a href="#citation-bottom-1">1</a></span></sup>.</p>' +
+    '<ol><li id="citation-bottom-1"><span>1</span><div><p>A window. <a href="#citation-top-1"></a></p></div></li></ol>',
+    [/^A claim\[\^1\]\.$/m, /^\[\^1\]: A window\.$/m],
+  ],
+  [
+    'a note that points at another note',
+    '<p>One<sup><a href="#fn1">[1]</a></sup> and two<sup><a href="#fn2">[2]</a></sup>.</p>' +
+    '<ol><li id="fn1">See the next<sup><a href="#fn2">[2]</a></sup>. <a href="#fnref1">^</a></li><li id="fn2">The next. <a href="#fnref2">^</a></li></ol>',
+    [/^One\[\^1\] and two\[\^2\]\.$/m, /^\[\^1\]: See the next\[\^2\]\.$/m, /^\[\^2\]: The next\.$/m],
+  ],
 ];
 
 for (const [name, html, expectations] of FOOTNOTE_SHAPES) {
@@ -294,6 +314,9 @@ for (const [name, html, expectations] of FOOTNOTE_SHAPES) {
     assert.match(viaBackend, re, `${name}: ${re}`);
   }
   assert.ok(!/^\[\^\d+\]: \d+$/m.test(viaBackend), `${name}: a definition is just a digit`);
+  assert.ok(!/XWC/.test(viaBackend), `${name}: an internal mark is left in the text`);
+  const edited = sharedMarkdown.markdownToHtml(viaBackend);
+  assert.equal(sharedMarkdown.htmlToMarkdown(edited), viaBackend, `${name}: an edit changes the footnotes`);
 }
 console.log(`✅ ${FOOTNOTE_SHAPES.length} footnote shapes convert correctly in both copies`);
 
@@ -515,7 +538,7 @@ assert.equal(findItem(mixed, { audioUrls: ['/api/content/20/audio'] })!.item.id,
 console.log('✅ podcast (audio) and text (title) lookup');
 
 // ---- 4b. archive mirrors: the original URL, and the two source properties ----------------
-const { archivedOriginalUrl, sourceUrls } = await import('../src/shared/format.ts');
+const { archivedOriginalUrl, siteWithoutAuthor, sourceUrls } = await import('../src/shared/format.ts');
 const { isArchiveMirrorUrl } = await import('../src/services/article-fetcher.ts');
 assert.equal(
   archivedOriginalUrl('https://archive.ph/2026.05.01-120000/https://www.wsj.com/x?a=1'),
@@ -529,6 +552,12 @@ assert.equal(
 );
 assert.equal(archivedOriginalUrl('https://archive.is/aBc12'), null, 'a short-code snapshot carries no original');
 assert.equal(archivedOriginalUrl('https://example.com/a'), null, 'not an archive host');
+// The watch shows the website only for an item without an author and without a show
+assert.equal(siteWithoutAuthor({ author: null, url: 'https://www.anthropic.com/news/x' }), 'anthropic.com', 'no author: the website');
+assert.equal(siteWithoutAuthor({ author: '', url: 'https://archive.ph/newest/https://www.wsj.com/x' }), 'wsj.com', 'an archive copy: the original website');
+assert.equal(siteWithoutAuthor({ author: 'Ajeya Cotra', url: 'https://acotra.substack.com/p/x' }), null, 'an author wins');
+assert.equal(siteWithoutAuthor({ author: null, podcast_show_name: 'A show', url: 'https://a.b/c.mp3' }), null, 'a show wins');
+assert.equal(siteWithoutAuthor({ author: null, url: null }), null, 'nothing to show');
 assert.equal(archivedOriginalUrl('not a url'), null);
 assert.equal(archivedOriginalUrl(null), null);
 assert.equal(archivedOriginalUrl('https://archive.is/2026/https://archive.ph/xyz'), null, 'a snapshot of a snapshot is not unwrapped');

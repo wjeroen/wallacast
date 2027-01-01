@@ -1,16 +1,18 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import type { ContentItem } from '../types';
+import type { BookmarkTarget, ContentItem } from '../types';
 import { contentAPI, userSettingsAPI, type RemoteCommand } from '../api';
 import { MiniPlayer } from './MiniPlayer';
 import { FullscreenPlayer } from './FullscreenPlayer';
 import { YouTubeVideo, VIDEO_STATE, type YouTubePlayer } from './YouTubeVideo';
-import { SPEED_CATALOG, DEFAULT_SPEEDS, parseSpeedOptions, getEffectiveAudio, hasPlayableMedia, videoPlaysHere, youtubeVideoId, type AudioVariant } from '../format';
+import { SPEED_CATALOG, DEFAULT_SPEEDS, parseSpeedOptions, getEffectiveAudio, hasPlayableMedia, siteWithoutAuthor, videoPlaysHere, youtubeVideoId, type AudioVariant } from '../format';
 import { logPlayback, playbackChainOpen, screenRecentlyOff, setPlayerProbe } from '../playback-log';
 import { useAuthStore } from '../store/authStore';
 import { useQueueStore } from '../store/queueStore';
 import { useContentStore } from '../store/contentStore';
 import { setRemoteHandlers, remoteStateChanged, askPlayerLinkToPlay } from '../remote';
 import { rememberPosition } from '../session-positions';
+import { canMarkItem, markTargetAt, predictBlocks, predictToggle, saveBlocks, saveToggle, type MarkTarget } from '../marking';
+import type { BlockRef } from '../highlights';
 
 function getStoredSpeed(): number {
   try {
@@ -85,6 +87,8 @@ interface AudioPlayerProps {
   openToken?: number;
   onPlayQueueItem?: (item: ContentItem) => void;
   initialTab?: string;
+  openAtBookmark?: BookmarkTarget | null; // see FullscreenPlayer
+  onOpenedAtBookmark?: () => void;
   // Global "Prefer summary audio" mode (persisted user setting owned by App).
   // Decides which audio plays when an item has both; see getEffectiveAudio.
   preferSummaryAudio?: boolean;
@@ -94,6 +98,7 @@ interface AudioPlayerProps {
 export function AudioPlayer({
   content, onClose, onRefetch, onGenerateAudio, onRemoveAudio, onGenerateSummary, onRemoveSummary,
   onGenerateSummaryAudio, onRegenerateTranscript, onCancelGeneration, onDismissError, initialTab,
+  openAtBookmark, onOpenedAtBookmark,
   onContentUpdated, isDark, themeMode, onCycleTheme,
   onTrackEnded, onSkipNextTrack, onSkipPrevTrack, hasNextTrack = false, hasPrevTrack = false,
   autoPlayToken = 0, openToken = 0, onPlayQueueItem,
@@ -1501,6 +1506,49 @@ export function AudioPlayer({
     return -1;
   }, [currentTime, content, duration, transcriptWordStarts, parsedTTSChunks, effectiveVariant]);
 
+  // Highlights (marking.ts): the timeline's bookmark button and the watch's mark the part
+  // playing now. Not while the summary audio plays: its clock means nothing to the text.
+  const markable = !!content && canMarkItem(content, parsedTranscriptWords);
+  const markTarget = markable && effectiveVariant !== 'summary'
+    ? markTargetAt(content!, currentTime, parsedTranscriptWords, activeWordIndex)
+    : null;
+  const canMarkNow = !!markTarget;
+  const markedNow = !!markTarget?.marked;
+  const latestContentRef = useRef(content);
+  latestContentRef.current = content;
+  const markBusyRef = useRef(false);
+  // The change shows at once (predicted here), then the server's answer replaces it. A failed
+  // save puts the item back as it was. The item may have changed meanwhile: only the same
+  // item takes the answer.
+  const saveMarkChange = async (predicted: Partial<ContentItem>, save: (item: ContentItem) => Promise<Partial<ContentItem>>) => {
+    const item = latestContentRef.current;
+    if (!item || markBusyRef.current) return;
+    markBusyRef.current = true;
+    onContentUpdated?.({ ...item, ...predicted });
+    try {
+      const fields = await save(item);
+      const now = latestContentRef.current;
+      if (now && now.id === item.id) onContentUpdated?.({ ...now, ...fields });
+      void useContentStore.getState().refreshBookmarks();
+    } catch (error) {
+      console.error('[Marks] Saving the mark failed:', error);
+      const now = latestContentRef.current;
+      if (now && now.id === item.id) onContentUpdated?.({ ...now, html_content: item.html_content, highlights: item.highlights });
+    } finally {
+      markBusyRef.current = false;
+    }
+  };
+  const toggleMark = (target: MarkTarget | null) => {
+    const item = latestContentRef.current;
+    if (!target || !item) return Promise.resolve();
+    return saveMarkChange(predictToggle(item, target), (it) => saveToggle(it, target));
+  };
+  const setBlockMarks = (refs: BlockRef[], marked: boolean) => {
+    const item = latestContentRef.current;
+    if (!item) return;
+    void saveMarkChange(predictBlocks(item, refs, marked), (it) => saveBlocks(it, refs, marked));
+  };
+
   const handleTranscriptClick = (wordIndex: number) => {
     if (!content) return;
 
@@ -1801,16 +1849,24 @@ export function AudioPlayer({
           } catch { /* the star itself went through */ }
           break;
         }
+        case 'mark':
+        case 'unmark': {
+          // The part playing now, so only while the item the watch showed still plays
+          if (command.item_id && command.item_id !== content.id) break;
+          if (!markTarget || markTarget.marked === (command.action === 'mark')) break;
+          await toggleMark(markTarget);
+          break;
+        }
       }
     },
     state: () => content ? {
       item_id: content.id,
       title: content.title,
-      // The watch's author line: the author first, then the show or feed. subtitle joins them
-      // for watch versions from before 2026-11-22
-      subtitle: [content.author, content.podcast_show_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || null,
+      // The watch's author line: the author first, then the show or feed, or the website when
+      // the item has neither. subtitle joins them for watch versions from before 2026-11-22
+      subtitle: [content.author, content.podcast_show_name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' · ') || siteWithoutAuthor(content),
       author: content.author || null,
-      source: content.podcast_show_name || null,
+      source: content.podcast_show_name || siteWithoutAuthor(content),
       type: content.type,
       playing: isPlaying,
       position: Math.floor(currentTime),
@@ -1820,6 +1876,8 @@ export function AudioPlayer({
       shuffle: shuffleOn,
       is_archived: !!content.is_archived,
       is_starred: !!content.is_starred,
+      is_marked: markedNow,
+      can_mark: canMarkNow,
       has_next: hasNextTrack,
       has_previous: hasPrevTrack,
     } : null,
@@ -1830,7 +1888,7 @@ export function AudioPlayer({
   }, []);
   useEffect(() => {
     remoteStateChanged();
-  }, [content?.id, content?.is_archived, content?.is_starred, isPlaying, playbackSpeed, shuffleOn, hasNextTrack, hasPrevTrack, effectiveVariant]);
+  }, [content?.id, content?.is_archived, content?.is_starred, isPlaying, playbackSpeed, shuffleOn, hasNextTrack, hasPrevTrack, effectiveVariant, canMarkNow, markedNow]);
   // The position, while playing (the watch moves its clock on in between)
   useEffect(() => {
     if (!isPlaying) return;
@@ -1904,6 +1962,9 @@ export function AudioPlayer({
           onMinimize={handleMinimize}
           onClose={onClose}
           onTranscriptWordClick={handleTranscriptClick}
+          markButton={markable ? { marked: markedNow, enabled: canMarkNow } : null}
+          onToggleMark={() => { void toggleMark(markTarget); }}
+          onSetBlockMarks={setBlockMarks}
           onRefetch={onRefetch}
           onGenerateAudio={onGenerateAudio}
           onRemoveAudio={onRemoveAudio}
@@ -1922,6 +1983,8 @@ export function AudioPlayer({
           hasPrevTrack={hasPrevTrack}
           onPlayQueueItem={onPlayQueueItem}
           initialTab={initialTab}
+          openAtBookmark={openAtBookmark}
+          onOpenedAtBookmark={onOpenedAtBookmark}
         />
       ) : (
         <MiniPlayer

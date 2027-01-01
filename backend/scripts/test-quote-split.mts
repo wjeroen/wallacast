@@ -58,6 +58,28 @@ const tweet = `<blockquote class="twitter-tweet"><p class="tweet-author"><strong
 const tweetEls = extractContentElements(tweet).filter(e => e.type === 'tweet');
 assert.equal(tweetEls.length, 1, 'a tweet card stays ONE element');
 
+// Substack keeps a footnote's number next to the note, outside its paragraphs. The number (and
+// its id, the target of the number in the text) goes with the note's first block only, and the
+// paragraph itself stays the same, so bookmarks still find it.
+const note = (n: number, body: string) =>
+  `<div class="footnote" data-component-name="FootnoteToDOM"><a id="footnote-${n}" href="#footnote-anchor-${n}" class="footnote-number">${n}</a><div class="footnote-content">${body}</div></div>`;
+const noteEls = extractContentElements(
+  `<p>A claim.<a class="footnote-anchor" id="footnote-anchor-1" href="#footnote-1">1</a></p>${note(1, '<p>First.</p><p>More.</p>')}${note(2, '<p>Second.</p>')}`
+);
+assert.deepEqual(noteEls.map(e => e.text), ['A claim.1', 'First.', 'More.', 'Second.'], 'the matcher text has no number');
+assert.deepEqual(
+  noteEls.map(e => (e.html.match(/<a id="footnote-\d" [^>]*>(\d)<\/a>/) || [])[1] ?? null),
+  [null, '1', null, '2'],
+  'each note shows its number once, on its first block'
+);
+assert.ok(noteEls.slice(1).every(e => /^<div class="footnote">.*<div class="footnote-content"><p>\w+\.<\/p><\/div><\/div>$/.test(e.html)),
+  'every block of a note keeps the wrapper around its own paragraph');
+
+// The other sites' notes are list items, which already carry their number and id.
+const listNotes = extractContentElements('<p>A.</p><section class="footnotes"><ol><li id="fn1">One.</li><li id="fn2">Two.</li></ol></section>');
+assert.ok(listNotes[2].html.includes('start="2"') && listNotes[2].html.includes('id="fn2"') && !listNotes[2].html.includes('class="footnote"'),
+  'a note in a list is left alone');
+
 // Optional: run over a real exported article to see the real element count.
 const file = process.argv[2];
 if (file) {

@@ -781,6 +781,38 @@ button {
   margin-bottom: 1rem;
 }
 
+/* The browser button (BrowserButton.tsx): in Settings, and in a failed save's message */
+.browser-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.browser-button-row > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.75rem;
+  border: none;
+  border-radius: 0.375rem;
+  background: var(--bg-raised);
+  color: var(--t1);
+  font: inherit;
+  font-size: 0.875rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+.message .browser-button-row {
+  margin-top: 0.6rem;
+}
+.message .browser-button-row > * {
+  background: var(--on-status-tint);
+  color: inherit;
+}
+.browser-button p {
+  margin: 0.6rem 0 0;
+  font-size: 0.875rem;
+}
+
 /* What a slow article save is doing, under the Add tab's Save button */
 .save-progress {
   margin-top: 0.5rem;
@@ -1031,7 +1063,7 @@ button {
      how long a label + checkmark gets (plain 1fr lets a long cell steal width
      from the other column, which made the menu jiggle on every selection) */
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: 250px;
+  width: 260px; /* the longest label, "Bookmarks", just fits */
 }
 
 .dropdown-menu.filter-grid button {
@@ -1834,6 +1866,25 @@ button {
    memoized span tree never re-renders; color must live here, not inline. */
 .transcript-word.read {
   color: var(--accent-text);
+}
+
+/* A transcript with speakers: one paragraph per turn, a "Speaker 1" line on top */
+.transcript-turn {
+  margin: 0 0 1em;
+}
+
+.transcript-speaker {
+  display: block;
+  color: var(--t3);
+  font-size: 0.8em;
+  font-weight: 600;
+}
+
+.transcript-part-note {
+  margin: 0 0 1em;
+  color: var(--t3);
+  font-size: 0.8em;
+  font-style: italic;
 }
 
 /* Comments Section */
@@ -3850,33 +3901,55 @@ button {
   object-fit: contain;
 }
 
-/* Footnotes. Inline reference markers + the definition section at the end (clickable). */
-.article-content sup.footnote-ref a {
-  color: var(--accent-text);
+/* Footnotes, one look for every site (footnotes.ts puts the classes on): a small raised number
+   in the text, and the number in front of its note, which goes back to the text. .wc-note-own is
+   a site's own mark (^, a list number, brackets), which only stays for the block's text. */
+:is(.article-content, .comment-content) .wc-note-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+:is(.article-content, .comment-content) .wc-note {
+  position: relative;
+  margin: 1em 0;
+  padding-left: 1.75em;
+}
+:is(.article-content, .comment-content) :is(.wc-note, .wc-note > div) > p:first-of-type {
+  margin-top: 0;
+}
+:is(.article-content, .comment-content) :is(.wc-note, .wc-note > div) > :last-child {
+  margin-bottom: 0;
+}
+:is(.article-content, .comment-content) a:is(.wc-note-mark, .wc-note-number) {
   text-decoration: none;
-  cursor: pointer;
 }
-.article-content .footnotes {
-  margin-top: 2rem;
-  font-size: 0.9em;
+:is(.article-content, .comment-content) a.wc-note-mark {
+  margin: 0 0.1em;
+  font-size: 0.75em;
+  line-height: 0;
+  vertical-align: super;
 }
-.article-content .footnotes hr {
-  border: none;
-  border-top: 1px solid var(--bg-hover);
-  margin: 1rem 0;
+.wc-note-number,
+.wc-note:not(:has(.wc-note-number))::before {
+  position: absolute;
+  top: 0;
+  left: 0;
 }
-.article-content .footnotes ol {
-  padding-left: 1.5rem;
-  color: var(--t2);
+.wc-note-mark::before,
+.wc-note-number::before,
+.wc-note:not(:has(.wc-note-number))::before {
+  content: attr(data-wc-note);
 }
-.article-content .footnotes li {
-  margin: 0.4em 0;
+.wc-note:not(:has(.wc-note-number))::before {
+  color: #3b82f6;
 }
-.article-content .footnote-backref {
-  color: var(--accent-text);
-  text-decoration: none;
-  margin-left: 0.35em;
-  cursor: pointer;
+.wc-note-own,
+.footnotes > hr:first-child {
+  display: none;
+}
+.wc-note-plain {
+  font: inherit;
+  vertical-align: baseline;
 }
 
 /* Stretch images to the column width by default, but ONLY when no explicit width is set.
@@ -4564,6 +4637,26 @@ img.x-post-avatar,
   border-left-color: var(--accent-text);
 }
 
+/* Highlights (highlights.ts): a marked paragraph, or a marked stretch of a podcast's or
+   video's transcript. A solid pale yellow, not a see-through one, so it looks the same inside
+   the blue block being read. */
+.fullscreen-tab-content mark,
+.read-along-text .transcript-word.marked {
+  background: #f6edc4;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+/* The browser's own <mark> style makes the text black. A transcript word keeps the color of
+   the read state. */
+.fullscreen-tab-content mark {
+  color: inherit;
+}
+[data-theme="dark"] .fullscreen-tab-content mark,
+[data-theme="dark"] .read-along-text .transcript-word.marked {
+  background: #3a3826;
+}
+
 /* Autoscroll toggle in tabs bar */
 
 .autoscroll-toggle {
@@ -4963,6 +5056,16 @@ img.x-post-avatar,
 /* Cinema or focus mode is on (focus also while cinema is on) */
 .fullscreen-progress-bar .timeline-btn.active {
   color: var(--accent-text);
+}
+
+/* The bookmark button: yellow and filled while the part playing now is marked, like the star.
+   Dimmed while nothing can be marked (the title, the byline or a comment plays). */
+.fullscreen-progress-bar .timeline-btn.mark-btn.marked {
+  color: #fbbf24;
+}
+.fullscreen-progress-bar .timeline-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Hold the speed button for 2x: no text selection or browser gesture may take the press.
@@ -5676,6 +5779,19 @@ img.x-post-avatar,
    read, so bump it to 1rem. Outside tweet mode, descriptions keep the default 0.875rem. */
 .content-list.tweet-mode .description {
   font-size: 1rem;
+}
+/* A bookmark in the Bookmarks filter: the same box, with the timeline's filled yellow bookmark
+   beside the first line and the text in its own column */
+.library-bookmark {
+  position: relative;
+  padding-left: 2.5rem;
+}
+.library-bookmark > svg {
+  position: absolute;
+  left: 0.875rem;
+  /* the middle of the first line: the box's padding plus half of what the line is taller */
+  top: calc(1rem + (1.5em - 16px) / 2);
+  color: #fbbf24;
 }
 .read-more-link {
   color: var(--accent-text);          /* same link blue as card links / active tab */

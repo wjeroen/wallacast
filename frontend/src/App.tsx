@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { Rss, Plus, Library, Settings, LogOut, ChevronDown, RefreshCw, Volume2, MessageSquareText, Sun, Moon, SunMoon } from 'lucide-react';
 import { FeedTab } from './components/FeedTab';
 import { AddTab, type SharedContent } from './components/AddTab';
-import { isRepeatedShare, rememberShare } from './share';
+import { isRepeatedShare, rememberShare, shareKey } from './share';
+import { PAGE_HASH, unpackPage } from './page-saver';
 import { LibraryTab } from './components/LibraryTab';
 import { AudioPlayer } from './components/AudioPlayer';
 import { HomePage } from './components/HomePage';
@@ -11,11 +12,11 @@ import { useContentStore } from './store/contentStore';
 import { useAuthStore } from './store/authStore';
 import { useQueueStore } from './store/queueStore';
 import { wallabagAPI, contentAPI, podcastAPI, userSettingsAPI, authAPI, serverError, type TokenAlert, type ContentUpdate } from './api';
-import { isVeryLongArticle, textLength, hasPlayableMedia, videoPlaysHere, getEffectiveAudio, hasWordTimings, transcriptItemsLabel } from './format';
+import { isVeryLongArticle, textLength, hasPlayableMedia, videoPlaysHere, getEffectiveAudio, hasWordTimings, siteWithoutAuthor, transcriptItemsLabel } from './format';
 import { logPageStart, logPlayback, playbackChainOpen } from './playback-log';
 import { setRemoteIdle, startRemote } from './remote';
 import { withSessionPosition } from './session-positions';
-import type { ContentItem } from './types';
+import type { BookmarkTarget, ContentItem } from './types';
 import './App.css';
 
 const LAST_ITEM_KEY = 'wallacast-last-item';
@@ -25,11 +26,16 @@ type Page = 'main' | 'settings';
 
 // A link or text shared to Wallacast from another app through the Android share menu. The
 // share_target in public/manifest.json opens /share?title=&text=&url=, and apps put the link
-// in any of the three (YouTube in text). Null for any other address.
+// in any of the three (YouTube in text). The browser button (page-saver.ts) opens /share#page= with
+// a whole page. Null for any other address.
 function readShare(address: string): SharedContent | null {
   let parsed: URL;
   try { parsed = new URL(address, window.location.origin); } catch { return null; }
   if (parsed.pathname !== '/share') return null;
+  if (parsed.hash.startsWith(PAGE_HASH)) {
+    const share = { key: Date.now(), page: parsed.hash.slice(PAGE_HASH.length) };
+    return isRepeatedShare(shareKey(share)) ? null : share;
+  }
   const params = parsed.searchParams;
   const title = (params.get('title') || '').trim();
   const text = (params.get('text') || '').trim();
@@ -48,7 +54,7 @@ function readShare(address: string): SharedContent | null {
 }
 
 // What a share holds, without its key: the same share handed over twice compares equal
-const shareSignature = (share: SharedContent) => JSON.stringify([share.url, share.text, share.title]);
+const shareSignature = (share: SharedContent) => JSON.stringify([share.url, share.text, share.title, share.page]);
 const handledShares = new Set<string>();
 
 // A share that opened the app (or, without launch_handler support, reloaded it) is read once
@@ -101,7 +107,7 @@ function App() {
       localStorage.setItem(LAST_ITEM_KEY, JSON.stringify({
         id: currentContent.id,
         title: currentContent.title,
-        subtitle: currentContent.podcast_show_name || currentContent.author || null,
+        subtitle: currentContent.podcast_show_name || currentContent.author || siteWithoutAuthor(currentContent),
         type: currentContent.type,
         duration: currentContent.duration || 0,
       }));
@@ -109,6 +115,8 @@ function App() {
   }, [currentContent]);
   // Which fullscreen-player tab to open on next play (e.g. "Read more" → Summary tab)
   const [initialPlayerTab, setInitialPlayerTab] = useState<'summary' | undefined>(undefined);
+  // The bookmark the player still has to bring into view, after a tap on it in the library
+  const [openAtBookmark, setOpenAtBookmark] = useState<BookmarkTarget | null>(null);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const [commentWarning, setCommentWarning] = useState<{ regenerate: boolean; commentCount: number; maxComments: number } | null>(null);
@@ -311,6 +319,17 @@ function App() {
     const share = shared;
     setShared(null);
     setCurrentPage('main');
+    if (share.page && !share.pageHtml) {
+      // Unpacked, it comes back here with its address and its text
+      setShareNotice('Adding…');
+      unpackPage(share.page)
+        .then((page) => setShared({ ...share, url: page.url, pageHtml: page.html }))
+        .catch((err: Error) => {
+          console.error('[Share] The page could not be unpacked:', err);
+          setShareNotice('This page could not be read');
+        });
+      return;
+    }
     if (!share.url) {
       setShareForAddTab(share);
       setActiveTab('add');
@@ -318,15 +337,15 @@ function App() {
     }
     const link = share.url;
     setShareNotice('Adding…');
-    contentAPI.create({ type: 'article', url: link, unless_in_library: true } as Partial<ContentItem>)
+    contentAPI.create({ type: 'article', url: link, unless_in_library: true, page_html: share.pageHtml } as Partial<ContentItem>)
       .then((res) => {
         addItem(res.data);
-        rememberShare(link);
-        setShareNotice('Added');
+        rememberShare(shareKey(share));
+        setShareNotice((res.data as { text_replaced?: boolean }).text_replaced ? 'Full text added' : 'Added');
       })
       .catch((err) => {
         if (err?.response?.status === 409) {
-          rememberShare(link);
+          rememberShare(shareKey(share));
           setShareNotice('Already in your library');
           return;
         }
@@ -559,16 +578,18 @@ function App() {
   // current filter as a "play context" (Spotify-style) so the non-manual
   // auto-queue can be derived from it. By default the first click loads the
   // track without playing it, and the opt-in autoplay_on_open setting flips that.
-  const handlePlayContent = (content: ContentItem, opts?: { tab?: 'summary' }) => {
-    const { typeFilter, facets, tagFilter, searchQuery } = useContentStore.getState();
+  const handlePlayContent = (content: ContentItem, opts?: { tab?: 'summary'; bookmark?: BookmarkTarget }) => {
+    const { typeFilter, facets, tagFilter, searchQuery, bookmarks } = useContentStore.getState();
     // Opening another item ends a chain that stopped (see playback-log.ts)
     if (playbackChainOpen()) logPlayback('library-open', { to: content.id }, true);
-    useQueueStore.getState().setLibraryContext({ typeFilter, facets, tags: tagFilter, searchQuery }, content.id);
+    useQueueStore.getState().setLibraryContext({ typeFilter, facets, tags: tagFilter, searchQuery, bookmarks }, content.id);
     setInitialPlayerTab(opts?.tab);
+    setOpenAtBookmark(opts?.bookmark ?? null);
     setOpenToken(t => t + 1);
     const item = resetIfNearlyFinished(content);
     setCurrentContent(item);
-    if (autoplayOnOpen && hasPlayableMedia(item)) setAutoPlayToken(t => t + 1);
+    // A tap on a bookmark is for reading it, so it never starts the audio
+    if (autoplayOnOpen && !opts?.bookmark && hasPlayableMedia(item)) setAutoPlayToken(t => t + 1);
   };
 
   // Play a queue item explicitly (clicking a row in the Queue tab). Accepts
@@ -1441,6 +1462,8 @@ function App() {
             onSetPreferSummaryAudio={setPreferSummaryAudio}
             onContentUpdated={(updated) => setCurrentContent(updated)}
             initialTab={initialPlayerTab}
+            openAtBookmark={openAtBookmark}
+            onOpenedAtBookmark={() => setOpenAtBookmark(null)}
             isDark={isDark}
             themeMode={themeMode}
             onCycleTheme={cycleTheme}

@@ -1,9 +1,10 @@
 import { gotScraping } from 'got-scraping';
 import { JSDOM } from 'jsdom';
 import { safeFetch, safeFetchWithCookies, browserHeadersFetch, readerProxyFetch, readerProxyMarkdown, waybackNewestTimestamp, waybackCopyFetch, archiveTodayNewestCopy, archiveTodayCopyFetch } from './url-guard.js';
+import { archivedOriginalUrl } from '../shared/format.js';
 import { markdownToHtml, setHtmlParser } from '../shared/markdown.js';
 import { renewingHtmlParser } from './html-parser.js';
-import { isXPostUrl, xPostContent, xArticleTitle } from './x-post.js';
+import { isXPostUrl, xPostContent, xArticleTitle, xStatusApis, xStatusFromAnswer, xStatusFromApi, type FxStatus } from './x-post.js';
 
 // --- EA Forum domain handling ---
 // The EA Forum runs a bot-friendly mirror at forum-bots.effectivealtruism.org. We rewrite
@@ -82,6 +83,7 @@ interface GraphQLResponse {
           displayName: string;
           slug: string;
         } | null;
+        coauthors?: Array<{ displayName: string; slug: string } | null> | null;
         pageUrl: string;
       } | null;
     };
@@ -156,6 +158,7 @@ async function fetchForumMagnumPost(url: string, isEAForum: boolean): Promise<Ar
           voteCount
           extendedScore
           user { displayName slug }
+          coauthors { displayName slug }
           pageUrl
         }
       }
@@ -247,13 +250,19 @@ async function fetchForumMagnumPost(url: string, isEAForum: boolean): Promise<Ar
   stripInlineColors(dom.window.document.body);
   stripLayoutStyles(dom.window.document.body);
   normalizeTweetEmbeds(dom.window.document.body);
+  // A post with co-authors names them all, in the order the forum shows them:
+  // "emmakrentz, Emma Rafkin, TomTaylor"
+  const authors = [post.user, ...(post.coauthors || [])]
+    .map((u) => u?.displayName?.trim())
+    .filter((name): name is string => !!name);
+  const author = authors.length > 0 ? [...new Set(authors)].join(', ') : '[deleted]';
   return {
     title: post.title,
     content: dom.window.document.body.textContent || '',
     html: post.htmlBody,
     cleaned_html: dom.window.document.body.innerHTML,
-    author: post.user?.displayName || '[deleted]',
-    byline: post.user?.displayName || '[deleted]',
+    author,
+    byline: author,
     site_name: isEAForum ? 'EA Forum' : 'LessWrong',
     published_date: post.postedAt,
     karma: post.baseScore,
@@ -1183,6 +1192,11 @@ export function stripLayoutStyles(root: Element | Document): void {
  * MUST be called BEFORE the fetcher strips <script> elements from the document.
  */
 export function authorFromJsonLd(doc: Document): string | undefined {
+  return authorsFromJsonLd(doc)[0];
+}
+
+/** Every author name of the first schema.org article block that names one. */
+function authorsFromJsonLd(doc: Document): string[] {
   const ARTICLE_TYPES = new Set([
     'article', 'newsarticle', 'blogposting', 'report', 'techarticle', 'socialmediaposting',
   ]);
@@ -1206,17 +1220,14 @@ export function authorFromJsonLd(doc: Document): string | undefined {
       const types = [node?.['@type']].flat().filter(Boolean).map((t: any) => String(t).toLowerCase());
       if (!types.some(t => ARTICLE_TYPES.has(t))) continue;
 
-      for (const candidate of [node?.author].flat().filter(Boolean)) {
-        const name = typeof candidate === 'string'
-          ? candidate
-          : typeof candidate?.name === 'string' ? candidate.name : '';
-        const trimmed = name.trim();
-        if (trimmed && trimmed.length <= 120) return trimmed;
-      }
+      const names = [node?.author].flat().filter(Boolean)
+        .map((candidate: any) => String(typeof candidate === 'string' ? candidate : candidate?.name || '').trim())
+        .filter(name => name && name.length <= 120);
+      if (names.length > 0) return names;
     }
   }
 
-  return undefined;
+  return [];
 }
 
 /** archive.is and its mirror domains, which all serve the same rebuilt-page markup. */
@@ -1408,7 +1419,8 @@ function singleMarkedBox(doc: Document, markers: string): Element | null {
 
 // The box that blog templates put one post in: Blogger's `.post` (with `.post-body` inside),
 // WordPress's `.entry-content`, and the `.post` and `.post-content` of Jekyll and Ghost themes.
-const BLOG_POST_MARKERS = '.post, .post-body, .post-content, .entry-content';
+// CNBC puts its story in `.ArticleBody-articleBody`, also without an <article> or a <main>.
+const BLOG_POST_MARKERS = '.post, .post-body, .post-content, .entry-content, .ArticleBody-articleBody';
 
 /**
  * The one blog post on a page that has neither an `<article>` nor a `<main>`, or null. Such a
@@ -1742,7 +1754,9 @@ const BOT_CHECK_TITLE = /^(just a moment|attention required|verifying you are hu
  * challenge, its older "Attention Required!" block page, DataDome's "Please enable JS and
  * disable any ad blocker" page (wsj.com answers our requests with it and HTTP 401, seen
  * 2026-10-06), AWS WAF's "Human Verification" captcha (knack.be answers with it and HTTP 405,
- * 2026-10-07), and similar walls. Such a page has almost no visible text. Most normal pages
+ * 2026-10-07), the "One more step: please complete the security check" captcha (archive.ph and
+ * archive.is answer Railway with it and HTTP 200, titled "archive.ph": on 2026-12-19 it was
+ * saved as an article), and similar walls. Such a page has almost no visible text. Most normal pages
  * behind Cloudflare also load its challenge-platform script, so that script alone never counts,
  * only a short page with a bot-check title or text.
  */
@@ -1751,7 +1765,7 @@ export function isBotCheckPage(html: string): boolean {
   const text = visiblePageText(html);
   if (text.length > 3000) return false;
   return BOT_CHECK_TITLE.test(title)
-    || /enable javascript and cookies to continue|verifying you are human|checking if the site connection is secure|checking your browser before accessing|please enable js and disable any ad blocker/i.test(text);
+    || /enable javascript and cookies to continue|verifying you are human|checking if the site connection is secure|checking your browser before accessing|please enable js and disable any ad blocker|please complete the security check|why do i have to complete a captcha/i.test(text);
 }
 
 /**
@@ -1768,6 +1782,17 @@ export function isLoginWall(html: string): boolean {
 export function hasNoText(html: string): boolean {
   const body = html.replace(/<head[\s\S]*?<\/head>/i, ' ');
   return (visiblePageText(body).match(/[\p{L}\p{N}]/gu) || []).length < 20;
+}
+
+/**
+ * True when a short page only says that it needs JavaScript. x.com answers a fetch without a
+ * browser with "JavaScript is not available." and a few links (15 KB, 330 characters of text,
+ * seen 2026-12-21), which was stored as an empty article titled "X". An article page with a
+ * <noscript> note holds far more text than 1,500 characters.
+ */
+export function asksForJavaScript(html: string): boolean {
+  const text = visiblePageText(html.replace(/<head[\s\S]*?<\/head>/i, ' '));
+  return text.length < 1500 && /javascript is (not available|disabled|required)|(please )?(enable|turn on) javascript|requires javascript/i.test(text);
 }
 
 /**
@@ -1793,24 +1818,32 @@ export function dpgPrivacyGateCallback(pageUrl: string, html: string): string | 
   }
 }
 
-/** An archive.ph address that opens its "archive this page" form with url filled in and starts it. */
-export function archiveSubmitUrl(url: string): string {
-  return `https://archive.ph/?run=1&url=${encodeURIComponent(url)}`;
+/** archive.ph's newest copy of a page, which it offers to make when there is none. Tracking
+ *  parts leave the address, since archive.ph files a copy under the exact address. An address on
+ *  archive.ph itself stays as it is. */
+export function archivedCopyUrl(url: string): string {
+  if (isArchiveMirrorUrl(url)) return url;
+  const page = new URL(url);
+  page.hash = '';
+  for (const name of [...page.searchParams.keys()]) {
+    if (/^(utm_.*|fbclid|gclid)$/i.test(name)) page.searchParams.delete(name);
+  }
+  return `https://archive.ph/newest/${page}`;
 }
 
 /**
- * A fetch that found no usable copy of the article (a bot check, a login form, or a page
- * without text, with no other copy anywhere). Carries the archive.ph address that makes a copy,
- * so the Add tab can offer it: once archive.ph holds a copy, adding the article again finds it.
- * Without `offerArchive` it carries none, for when archive.ph's own copy is only a preview and
- * a new copy would very likely be the same.
+ * A fetch that found no usable copy of the article (a bot check, a login form, a paywall, or a
+ * page without text). Carries the address of the archived copy, which the user can open in their
+ * own browser and save with the browser button (frontend/src/page-saver.ts), also when archive.ph
+ * asks for a CAPTCHA. Without `offerArchive` it carries none, for when that copy is only a
+ * preview too.
  */
 export class ArticleUnavailableError extends Error {
-  readonly archiveSubmitUrl: string | null;
+  readonly archiveUrl: string | null;
   constructor(message: string, url: string, offerArchive = true) {
     super(message);
     this.name = 'ArticleUnavailableError';
-    this.archiveSubmitUrl = offerArchive ? archiveSubmitUrl(url) : null;
+    this.archiveUrl = offerArchive ? archivedCopyUrl(url) : null;
   }
 }
 
@@ -2020,24 +2053,19 @@ export function copyProblem(html: string, wall: Wall, previewChars = 0): { reaso
 }
 
 /**
- * The error when no source has the article. When archive.ph's copy was only a preview, a new
- * copy would very likely be the same, so the error says that instead of offering the archive
- * link. Knack sends the text of a paid article only to subscribers: in a real browser without a
- * subscription its paid part is empty (2026-10-07), so no archive gets it either.
+ * The error when no source has the article, short, because the Add tab shows it above the two
+ * ways to go on: the archived copy, and the browser button that saves it. No archived copy is
+ * offered when archive.ph's copy was only a preview.
  */
 export function noCopyError(url: string, wall: Wall, archivePhPreview: boolean): ArticleUnavailableError {
-  const reason = wall === 'login' ? 'This article is behind a login'
-    : wall === 'no text' ? 'This page has no article text'
-      : wall === 'paywall' ? 'This article is behind a paywall'
-        : 'This site blocks automated reading with a bot check';
-  if (archivePhPreview) {
-    let host = '';
-    try { host = new URL(url).hostname; } catch { /* the note below is left out */ }
-    const knack = host === 'knack.be' || host.endsWith('.knack.be') ? ' Knack sends paid articles only to subscribers.' : '';
-    return new ArticleUnavailableError(`${reason}, and archive.ph's copy holds only a preview of the article.${knack}`, url, false);
-  }
-  const copy = wall === 'paywall' ? 'no copy with the full text could be found' : 'no other copy of the article could be found';
-  return new ArticleUnavailableError(`${reason}, and ${copy}.`, url);
+  if (isArchiveMirrorUrl(url)) return new ArticleUnavailableError('archive.ph blocks Wallacast.', url);
+  const reason = wall === 'login' ? 'This article is behind a login.'
+    : wall === 'no text' ? 'This page has no article text.'
+      : wall === 'paywall' ? 'This article is behind a paywall.'
+        : 'This site blocks Wallacast.';
+  return archivePhPreview
+    ? new ArticleUnavailableError(`${reason} The archived copy is only a preview.`, url, false)
+    : new ArticleUnavailableError(reason, url);
 }
 
 /**
@@ -2076,7 +2104,7 @@ async function fetchPastBotWall(
   deadline = Infinity
 ): Promise<{ html: string; pageUrl: string }> {
   const tried: string[] = [];
-  // Set when archive.ph's copy is only a preview, so the error offers no archive link
+  // Set when archive.ph's copy is only a preview, so the error does not offer that copy
   let archivePhPreview = false;
   onProgress(WALL_PROGRESS[wall]);
   // Why a copy is no good, or null when it is
@@ -2229,8 +2257,88 @@ async function fetchPastBotWall(
   throw noCopyError(url, wall, archivePhPreview);
 }
 
-export async function fetchArticleContent(url: string, onProgress: FetchProgress = () => {}): Promise<ArticleContent> {
-  console.log(`[Fetcher] Fetching article from: ${url}`);
+/**
+ * An X post or X Article from the post services (xStatusApis: FxTwitter, then vxTwitter), or
+ * null when both fail, so the caller fetches x.com itself. Since 2026-12 (first seen 21/12)
+ * x.com answers a fetch without a browser with its "JavaScript is not available" page. Each
+ * service gets a second try a second later, as in the vault's "Tweet to admonition", except
+ * after a 404 (no such post).
+ */
+async function readXStatus(url: string): Promise<FxStatus | null> {
+  for (const api of xStatusApis(url)) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt > 1) await new Promise(resolve => setTimeout(resolve, 1000));
+      try {
+        const res = await safeFetch(api.url, { headers: { 'User-Agent': 'Wallacast', Accept: 'application/json' } }, 3, 10_000);
+        if (!res.ok) {
+          console.log(`[Fetcher] ${api.name} answered HTTP ${res.status} (try ${attempt})`);
+          if (res.status === 404) break;
+          continue;
+        }
+        const status = xStatusFromAnswer(api.name, await res.json());
+        if (status) {
+          console.log(`[Fetcher] X post ${status.id} by @${status.author?.screen_name} from ${api.name}`);
+          return status;
+        }
+        console.log(`[Fetcher] ${api.name} answered without a usable post (try ${attempt})`);
+        break;
+      } catch (error: any) {
+        console.log(`[Fetcher] ${api.name} failed (try ${attempt}): ${error?.message || error}`);
+      }
+    }
+  }
+  console.log('[Fetcher] No post service answered, fetching x.com itself');
+  return null;
+}
+
+/**
+ * The author from a page's byline box. A box of one line is taken as it is. One of several lines
+ * holds more than the name: The Register writes "Jessica Lyons", again "Jessica" and "Lyons", and
+ * her job title. Then the names of the schema.org block are used when the box holds them all,
+ * else the box on one line.
+ */
+export function bylineAuthor(box: Element, schemaNames: string[]): string {
+  const text = (box.textContent || '').trim();
+  if (!text.includes('\n')) return text;
+  const line = text.replace(/\s+/g, ' ');
+  return schemaNames.length > 0 && schemaNames.every(name => line.includes(name)) ? schemaNames.join(', ') : line;
+}
+
+/** A page as the user's own browser shows it, sent by the browser button of
+ *  frontend/src/page-saver.ts. `url` is the address of that page. */
+export interface BrowserPage {
+  url: string;
+  html: string;
+}
+
+/**
+ * The address to store for a page the browser button sent: its own, or for an archive.ph copy the
+ * article's own address. A short link (archive.ph/aBc12) does not hold that address, so it is
+ * read from the page around the copy: the canonical link, or a field of archive.ph's own bar.
+ * Without one, the archive's address is stored.
+ */
+export function browserPageAddress(page: BrowserPage): string {
+  if (!isArchiveMirrorUrl(page.url)) return page.url;
+  const inAddress = archivedOriginalUrl(page.url);
+  if (inAddress) return inAddress;
+  const doc = parsePage(page.html, page.url).window.document;
+  const outside = Array.from(doc.querySelectorAll('link[rel="canonical"], input[value^="http"]'))
+    .filter(el => !el.closest('#CONTENT'))
+    .map(el => el.getAttribute(el.tagName === 'LINK' ? 'href' : 'value') || '');
+  for (const address of outside) {
+    const original = archivedOriginalUrl(address) ?? (isArchiveMirrorUrl(address) ? null : address);
+    if (original) return original;
+  }
+  return page.url;
+}
+
+/** Reads an article from its address, or from `browserPage`, the page the user has open. */
+export async function fetchArticleContent(
+  url: string,
+  onProgress: FetchProgress = () => {},
+  browserPage?: BrowserPage
+): Promise<ArticleContent> {
+  console.log(`[Fetcher] ${browserPage ? `Reading the page the browser sent (${browserPage.html.length} characters)` : 'Fetching article'} from: ${url}`);
   // Other copies of the page are only tried until this moment (see fetchPastBotWall)
   const deadline = Date.now() + FETCH_TIME_LIMIT_MS;
 
@@ -2250,12 +2358,15 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
 
   // --- STANDARD SCRAPER for all other sites (including Substack) ---
   try {
-    console.log('[Fetcher] Using simple fetch for standard scraping');
-    const response = await safeFetch(url);
+    // An X post or X Article comes from a post service (see readXStatus). Without one, x.com
+    // itself is fetched, which now answers with its "JavaScript is not available" page.
+    const xStatus = isXPostUrl(url) ? await readXStatus(url) : null;
+    if (!xStatus && !browserPage) console.log('[Fetcher] Using simple fetch for standard scraping');
+    const response = xStatus || browserPage ? null : await safeFetch(url);
 
     // The address the page is read as: the article's own, or the archive.ph snapshot's when the
-    // bot-wall routes ended there (see fetchPastBotWall).
-    let pageUrl = url;
+    // bot-wall routes ended there (see fetchPastBotWall) or the browser sent that snapshot.
+    let pageUrl = browserPage?.url ?? url;
     const pastBotWall = async (wall: Wall = 'bot check', previewChars = 0) => {
       const copy = await fetchPastBotWall(url, wall, previewChars, onProgress, deadline);
       pageUrl = copy.pageUrl;
@@ -2274,10 +2385,10 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
         console.log(`[Fetcher] HTTP ${status} but the page is a login form`);
         return pastBotWall('login');
       }
-      if (hasNoText(page) && !isSubstackPage(page)) {
+      if ((hasNoText(page) || asksForJavaScript(page)) && !isSubstackPage(page)) {
         // A consent page that could not be passed, or a page built entirely by scripts. Not a
         // Substack page: a note can carry its text in the page data only.
-        console.log(`[Fetcher] HTTP ${status} but the page has no text`);
+        console.log(`[Fetcher] HTTP ${status} but the page has no text${hasNoText(page) ? '' : ', it only asks for JavaScript'}`);
         return pastBotWall('no text');
       }
       if (/isAccessibleForFree/i.test(page)) {
@@ -2294,7 +2405,21 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     };
 
     let html: string;
-    if (response.ok) {
+    if (browserPage && !xStatus) {
+      // What the user sees is what they get: no other copies are tried. A page without an
+      // article is refused, and so is one that surely holds only the preview of a paid article
+      // (saved, it would stand in the way of the archived copy, which has the same address).
+      html = browserPage.html;
+      if (isBotCheckPage(html) || hasNoText(html)) {
+        throw new Error('This page shows no article.');
+      }
+      if (isPaywallPreview(html)) {
+        throw new ArticleUnavailableError('This page shows only a preview.', url);
+      }
+    } else if (!response) {
+      // The X status from the API: an empty page, read by xStatusFromApi below
+      html = '<!DOCTYPE html><html><head></head><body></body></html>';
+    } else if (response.ok) {
       html = await response.text();
       // DPG Media's cookie consent page (hln.be, demorgen.be) stands in for the article until
       // its continue link is followed with the cookie it sets (see dpgPrivacyGateCallback).
@@ -2365,7 +2490,8 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     // Read the schema.org JSON-LD author BEFORE the scripts are stripped below (it lives
     // in a <script type="application/ld+json">). Only used further down if nothing better
     // is found.
-    const jsonLdAuthor = authorFromJsonLd(doc);
+    const jsonLdAuthors = authorsFromJsonLd(doc);
+    const jsonLdAuthor = jsonLdAuthors[0];
     const jsonLdBody = articleBodyFromJsonLd(doc);
 
     // Remove scripts and styles globally
@@ -2393,10 +2519,13 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
     const note = isSubstack ? substackNote(html, doc, url) : null;
 
     // An X post brings its own text, author, date and title, in the shape of an article (see
-    // x-post.ts). An X Article goes the normal way, under its own title.
-    const xPost = !note && isXPostUrl(url) ? xPostContent(doc, url) : null;
-    const xTitle = xPost?.title || (isXPostUrl(url) ? xArticleTitle(doc) : '');
-    if (xPost) console.log(`[Fetcher] X post read as an article: "${xPost.title || ''}" by ${xPost.author || '?'}`);
+    // x-post.ts). An X Article from the API comes under its own title. On X's own page, an X
+    // Article goes the normal way, under its own title.
+    const xPost = xStatus
+      ? xStatusFromApi(doc, xStatus)
+      : !note && isXPostUrl(url) ? xPostContent(doc, url) : null;
+    const xTitle = xPost?.title || (isXPostUrl(url) && !xStatus ? xArticleTitle(doc) : '');
+    if (xPost) console.log(`[Fetcher] X ${xStatus?.article ? 'Article' : 'post'} read as an article${xStatus ? ' (post service)' : ' (X page)'}: "${xPost.title || ''}" by ${xPost.author || '?'}`);
 
     // Extract metadata from meta tags
     const title =
@@ -2419,7 +2548,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
       for (const selector of authorSelectors) {
         const el = doc.querySelector(selector);
         if (el) {
-          author = el.textContent?.trim();
+          author = bylineAuthor(el, jsonLdAuthors);
           break;
         }
       }
@@ -2454,6 +2583,7 @@ export async function fetchArticleContent(url: string, onProgress: FetchProgress
 
     // --- ADDED IMAGE EXTRACTION HERE ---
     let leadImageUrl =
+      xPost?.leadImage ||
       doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ||
       doc.querySelector('meta[name="twitter:image"]')?.getAttribute('content') ||
       undefined;

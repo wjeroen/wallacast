@@ -4,12 +4,11 @@
 // One short sentence per voice in the Settings VOICE_CATALOG (SettingsPage.tsx).
 // Rerun after adding or removing voices there, then commit the mp3s.
 //
-// Uses REAL, BILLABLE API keys from the environment (never printed):
-//   OPENAI_API_KEY     for the gpt-4o-mini-tts voices
+// Uses a REAL, BILLABLE API key from the environment (never printed):
 //   DEEPINFRA_API_KEY  for the Kokoro voices
-// A full run costs a few cents at most (18 sentences of ~55 characters).
+// A full run costs a few cents at most (11 sentences of ~130 characters).
 //
-// Usage (from frontend/):  node scripts/generate-voice-previews.mjs [--only openai|kokoro]
+// Usage (from frontend/):  node scripts/generate-voice-previews.mjs
 
 import fs from 'fs/promises';
 import path from 'path';
@@ -18,7 +17,6 @@ import { fileURLToPath } from 'url';
 const OUT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'voice-previews');
 
 // Keep in sync with VOICE_CATALOG in SettingsPage.tsx.
-const OPENAI_VOICES = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer', 'coral'];
 const KOKORO_VOICES = [
   'af_heart', 'af_bella', 'af_nicole',
   'am_adam', 'am_fenrir', 'am_michael', 'am_puck',
@@ -46,29 +44,13 @@ async function synth(baseURL, apiKey, model, voice, input) {
 }
 
 await fs.mkdir(OUT_DIR, { recursive: true });
-const onlyIdx = process.argv.indexOf('--only');
-const only = onlyIdx >= 0 ? process.argv[onlyIdx + 1] : null;
-
-if (only !== 'kokoro') {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) throw new Error('OPENAI_API_KEY not set');
-  for (const voice of OPENAI_VOICES) {
-    const buf = await synth('https://api.openai.com/v1', key, 'gpt-4o-mini-tts', voice, sentence(cap(voice)));
-    const file = fileFor('gpt-4o-mini-tts', voice);
-    await fs.writeFile(path.join(OUT_DIR, file), buf);
-    console.log(`${file}  ${(buf.length / 1024).toFixed(0)} KB`);
-  }
-}
-
-if (only !== 'openai') {
-  const key = process.env.DEEPINFRA_API_KEY;
-  if (!key) throw new Error('DEEPINFRA_API_KEY not set');
-  for (const voice of KOKORO_VOICES) {
-    const buf = await synth('https://api.deepinfra.com/v1/openai', key, 'hexgrad/Kokoro-82M', voice, sentence(kokoroName(voice)));
-    const file = fileFor('hexgrad/Kokoro-82M', voice);
-    await fs.writeFile(path.join(OUT_DIR, file), buf);
-    console.log(`${file}  ${(buf.length / 1024).toFixed(0)} KB`);
-  }
+const key = process.env.DEEPINFRA_API_KEY;
+if (!key) throw new Error('DEEPINFRA_API_KEY not set');
+for (const voice of KOKORO_VOICES) {
+  const buf = await synth('https://api.deepinfra.com/v1/openai', key, 'hexgrad/Kokoro-82M', voice, sentence(kokoroName(voice)));
+  const file = fileFor('hexgrad/Kokoro-82M', voice);
+  await fs.writeFile(path.join(OUT_DIR, file), buf);
+  console.log(`${file}  ${(buf.length / 1024).toFixed(0)} KB`);
 }
 
 console.log('Done.');

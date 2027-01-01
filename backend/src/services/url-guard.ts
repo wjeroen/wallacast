@@ -296,12 +296,26 @@ export async function readerProxyMarkdown(
 // archive.ph itself, with 45 seconds to start answering, since archive.ph is often slow (a NYT
 // copy took over 20 seconds on Railway, 2026-10-07).
 //
-// archive.ph limits automated requests: after about 10 in 10 minutes from one address it answers
-// HTTP 429 with a captcha page, for about half an hour. The answer can also be a server
-// placeholder instead of the snapshot, so the caller checks it (isArchiveSnapshot). Returns the
-// snapshot's address too, because an archive copy is read like a pasted archive link (its own
-// markup, its own base URL).
+// archive.ph limits automated requests. In October 2026, after about 10 in 10 minutes from one
+// address, it answered HTTP 429 for about half an hour. Since December 2026 it answers with its
+// "One more step, please complete the security check" CAPTCHA page and HTTP 200, the timemap
+// included (Railway on 19/12 and 21/12, a home connection on 21/12), or with a plain "Too Many
+// Requests" and HTTP 200. Neither is a list of copies, so neither may read as "no copy". The
+// answer can also be a server placeholder instead of the snapshot, so the caller checks it
+// (isArchiveSnapshot). Returns the snapshot's address too, because an archive copy is read like
+// a pasted archive link (its own markup, its own base URL).
 const ARCHIVE_PH_HEADERS = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36' };
+
+/** archive.ph's CAPTCHA page, which it shows to automated requests (see above). */
+export const ARCHIVE_PH_CAPTCHA = /please complete the security check|why do i have to complete a captcha/i;
+
+/** archive.ph answered with its CAPTCHA page, so it shows Wallacast nothing, a copy made now included. */
+export class ArchivePhBlockedError extends Error {
+  constructor() {
+    super('archive.ph shows a CAPTCHA');
+    this.name = 'ArchivePhBlockedError';
+  }
+}
 
 /** The archive.ph address of the newest copy of a page (from its timemap), or null when there is none. */
 export async function archiveTodayNewestCopy(rawUrl: string): Promise<string | null> {
@@ -311,7 +325,20 @@ export async function archiveTodayNewestCopy(rawUrl: string): Promise<string | n
   if (!map.ok) {
     throw new Error(`archive.ph timemap answered HTTP ${map.status}`);
   }
-  return newestArchiveCopy(await map.text());
+  return newestArchiveCopyIn(await map.text());
+}
+
+/**
+ * The newest copy in a timemap answer, or null when it lists none. Throws when the answer is
+ * archive.ph's CAPTCHA page (ArchivePhBlockedError) or "Too Many Requests" instead of a list.
+ */
+export function newestArchiveCopyIn(answer: string): string | null {
+  const newest = newestArchiveCopy(answer);
+  if (newest) return newest;
+  if (ARCHIVE_PH_CAPTCHA.test(answer)) throw new ArchivePhBlockedError();
+  // `<h1>Too Many Requests</h1>`, 30 bytes (a home connection, 21/12)
+  if (answer.length < 200 && /too many requests/i.test(answer)) throw new Error('archive.ph answered "Too Many Requests"');
+  return null;
 }
 
 /** One archive.ph copy (an address from archiveTodayNewestCopy): its HTML and its final address. */

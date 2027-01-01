@@ -154,6 +154,14 @@ export function archivedOriginalUrl(url: string | null | undefined): string | nu
   return candidate;
 }
 
+/** The website of an item that names no author and no show, else null. For the watch, which has
+ *  no room for the link that says it in the app. An archive copy gives the article's own site
+ *  when its address holds it. */
+export function siteWithoutAuthor(item: { author?: string | null; podcast_show_name?: string | null; url?: string | null }): string | null {
+  if (item.author || item.podcast_show_name || !item.url) return null;
+  return getDomainFromUrl(archivedOriginalUrl(item.url) ?? displayUrl(item.url));
+}
+
 export interface SourceUrls {
   /** The article's own address, what a note's `source` property holds. */
   source: string | null;

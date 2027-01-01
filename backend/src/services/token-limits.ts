@@ -196,6 +196,13 @@ export function episodeSummaryMinutes(durationSeconds: unknown): number {
   return Math.max(1, Math.ceil(episodeMinutes(durationSeconds) * SUMMARY_SHARE));
 }
 
+/** The readable length of an item's text: without its HTML tags, and with each run of spaces
+ *  and line breaks as one. A text item keeps its HTML in `content`, and a picture stored inside
+ *  it (a `data:` address) is hundreds of thousands of characters in one tag. */
+export function plainTextChars(text: string | null | undefined): number {
+  return String(text || '').replace(/<\/?[a-z!][^>]*>/gi, '').replace(/\s+/g, ' ').trim().length;
+}
+
 /** The plain-text length of a comment tree (the stored JSON, or the array). Comment bodies
  *  are HTML, so tags are not counted. */
 export function commentChars(raw: unknown): number {

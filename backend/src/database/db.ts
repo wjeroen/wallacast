@@ -322,6 +322,16 @@ export async function initializeDatabase() {
       console.error('❌ Migration 035 (podcast loudness) failed:', error);
     }
 
+    // Run migration adding a podcast's or video's marked stretches of transcript. Guarded: if it
+    // fails, the app still starts, and marking a transcript answers 500 until it runs.
+    try {
+      const highlightsMigrationPath = path.join(__dirname, 'migrations', '036_highlights.sql');
+      const highlightsMigration = await fs.readFile(highlightsMigrationPath, 'utf-8');
+      await client.query(highlightsMigration);
+    } catch (error) {
+      console.error('❌ Migration 036 (transcript highlights) failed:', error);
+    }
+
     // Reset any stuck generation statuses (server restart during generation).
     // generation_status and current_operation say what was interrupted: a refetch
     // ('fetching'), a transcript ('generating_transcript', or the read-along step after audio)

@@ -1,23 +1,26 @@
 import { useState } from 'react';
-import { Star, Archive, ArchiveRestore, Trash2, Check, CheckSquare, Square, MoreVertical, SquareArrowOutUpRight, Newspaper, NotebookPen, Podcast, TvMinimalPlay, FileText, ArrowUp, Eye, MessageCircle, Volume2, VolumeOff, MessageSquareText, MessageSquareOff, Captions, RefreshCw, ListPlus, Copy, FolderDown, Tag, Plus } from 'lucide-react';
+import { Star, Archive, ArchiveRestore, Trash2, Check, CheckSquare, Square, MoreVertical, SquareArrowOutUpRight, Newspaper, NotebookPen, Podcast, TvMinimalPlay, FileText, ArrowUp, Eye, MessageCircle, Volume2, VolumeOff, MessageSquareText, MessageSquareOff, Captions, RefreshCw, ListPlus, Copy, FolderDown, Tag, Plus, Bookmark } from 'lucide-react';
 import { getSearchSnippet } from '../store/contentStore';
 import { GenerationStatus } from './GenerationStatus';
 import { cleanHtml, formatDuration, getDomainFromUrl, toTweets, displayUrl, truncate, hasWordTimings, compactCount, hasAudioBadge } from '../format';
-import type { ContentItem } from '../types';
+import type { BookmarkTarget, ContentItem, ItemBookmark } from '../types';
 
 // The library content card: thumbnail, title, metadata badges, generation
 // status (GenerationStatus, shared with the fullscreen player), star/archive/delete
 // buttons and the per-item dropdown menu. Extracted from LibraryTab so the markup
 // lives in one place; all state and handlers stay in the parent and come in as props.
+const BOOKMARKS_SHOWN = 3; // bookmarks a card shows before "[N more]"
+
 interface ContentCardProps {
   item: ContentItem;
   bulkMode: boolean;
   selected: boolean;
   onToggleSelect: (id: number) => void;
-  onPlay: (item: ContentItem, opts?: { tab?: 'summary' }) => void;
+  onPlay: (item: ContentItem, opts?: { tab?: 'summary'; bookmark?: BookmarkTarget }) => void;
   searchQuery: string;
   showSummary: boolean; // "Twitter feed" mode: summary instead of description
   summaryParagraphs: number; // paragraphs shown before "[N more]" (Infinity = all)
+  bookmarks?: ItemBookmark[]; // the Bookmarks filter is on: shown instead of the summary or description
   justCompleted: boolean; // show "✓ Completed" for a few seconds after generation
   dropdownOpen: boolean;
   dropdownRef: React.Ref<HTMLDivElement> | null;
@@ -49,6 +52,7 @@ export function ContentCard({
   searchQuery,
   showSummary,
   summaryParagraphs,
+  bookmarks,
   justCompleted,
   dropdownOpen,
   dropdownRef,
@@ -73,6 +77,7 @@ export function ContentCard({
   // "Twitter feed" mode shows the first 3 summary tweets; [N more] expands the
   // rest inline on the card (article summary only, never the comment summary)
   const [summaryExpanded, setSummaryExpanded] = useState(false);
+  const [bookmarksExpanded, setBookmarksExpanded] = useState(false);
   return (
     <div
       className={`content-card ${selected ? 'selected' : ''}`}
@@ -117,7 +122,35 @@ export function ContentCard({
             </a>
           </p>
         )}
-        {showSummary && item.summary ? (() => {
+        {bookmarks ? (
+          <div className="library-summary">
+            {(bookmarksExpanded ? bookmarks : bookmarks.slice(0, BOOKMARKS_SHOWN)).map((bookmark, i) => (
+              <p
+                key={i}
+                className="description library-summary-tweet library-bookmark"
+                onClick={(e) => {
+                  if (bulkMode) return; // the card selects itself
+                  e.stopPropagation();
+                  onPlay(item, { bookmark: { ...bookmark, id: item.id, index: i } });
+                }}
+              >
+                <Bookmark size={16} fill="currentColor" />
+                {bookmark.text}
+                {!bookmarksExpanded && i === BOOKMARKS_SHOWN - 1 && bookmarks.length > BOOKMARKS_SHOWN && (
+                  <>
+                    {' '}
+                    <span
+                      className="read-more-link"
+                      onClick={(e) => { e.stopPropagation(); setBookmarksExpanded(true); }}
+                    >
+                      [{bookmarks.length - BOOKMARKS_SHOWN} more]
+                    </span>
+                  </>
+                )}
+              </p>
+            ))}
+          </div>
+        ) : showSummary && item.summary ? (() => {
           // Collapsed, a card shows the first summaryParagraphs paragraphs (Settings, default 1:
           // the default summary prompts ask the first one to state the central thesis or main
           // takeaway). "[N more]" opens the rest.

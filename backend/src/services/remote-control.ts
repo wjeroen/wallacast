@@ -34,7 +34,7 @@ import { query } from '../database/db.js';
  * report it first (hasState, `report` in GET /commands).
  */
 
-export const REMOTE_ACTIONS = ['play', 'pause', 'toggle', 'next', 'previous', 'forward', 'back', 'shuffle', 'speed', 'archive', 'unarchive', 'star', 'unstar'] as const;
+export const REMOTE_ACTIONS = ['play', 'pause', 'toggle', 'next', 'previous', 'forward', 'back', 'shuffle', 'speed', 'archive', 'unarchive', 'star', 'unstar', 'mark', 'unmark'] as const;
 export type RemoteAction = typeof REMOTE_ACTIONS[number];
 /** What Player Link can do on Chrome's player while the page sleeps. */
 export const FALLBACK_ACTIONS: readonly RemoteAction[] = ['play', 'pause', 'toggle', 'forward', 'back'];
@@ -50,13 +50,14 @@ export interface RemoteCommand {
   /** shuffle: true/false (absent: flip), speed: the new rate */
   value?: boolean | number;
   /** archive, unarchive, star, unstar: the item the watch showed, which the page changes even
-   *  when its player moved on to another item in the meantime */
+   *  when its player moved on to another item in the meantime. mark, unmark: the item the watch
+   *  showed, which the page marks only while it still plays it (the mark is where it plays) */
   item_id?: number;
   created_at: number;
 }
 
 /** The actions that change one item, so they may name it */
-const ITEM_ACTIONS: readonly RemoteAction[] = ['archive', 'unarchive', 'star', 'unstar'];
+const ITEM_ACTIONS: readonly RemoteAction[] = ['archive', 'unarchive', 'star', 'unstar', 'mark', 'unmark'];
 
 /** What a device's player reports. Every field is optional, the app sends what it knows. */
 export interface PlayerState {
@@ -75,6 +76,9 @@ export interface PlayerState {
   shuffle: boolean;
   is_archived: boolean;
   is_starred: boolean;
+  /** The part playing now is marked (highlights.ts in the app), and whether it can be */
+  is_marked: boolean;
+  can_mark: boolean;
   has_next: boolean;
   has_previous: boolean;
   /** The page is in the background, so Android will not let it start playing */
@@ -199,6 +203,8 @@ export function cleanState(raw: unknown): PlayerState {
     shuffle: s.shuffle === true,
     is_archived: s.is_archived === true,
     is_starred: s.is_starred === true,
+    is_marked: s.is_marked === true,
+    can_mark: s.can_mark === true,
     has_next: s.has_next === true,
     has_previous: s.has_previous === true,
     hidden: s.hidden === true,
